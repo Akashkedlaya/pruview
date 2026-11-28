@@ -184,7 +184,7 @@ Pruview`
   if (allowed === false) {
     return (
       <div className="p-8">
-        <div className="text-center py-24 bg-white border border-[var(--pv-border)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl">
           <p className="text-[var(--pv-text)] font-semibold mb-1">You don't have access to this page.</p>
           <p className="text-[var(--pv-muted)] text-sm">Invoices are only visible to Admin users.</p>
         </div>
@@ -208,22 +208,22 @@ Pruview`
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-4 mb-8">
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
-          <p className="text-3xl font-bold text-green-500">₹{totalRevenue.toLocaleString('en-IN')}</p>
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+          <p className="text-3xl font-bold text-green-600">₹{totalRevenue.toLocaleString('en-IN')}</p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">Total Collected</p>
         </div>
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
-          <p className="text-3xl font-bold text-red-500">₹{totalPending.toLocaleString('en-IN')}</p>
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+          <p className="text-3xl font-bold text-red-600">₹{totalPending.toLocaleString('en-IN')}</p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">Pending Balance</p>
         </div>
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
           <p className="text-3xl font-bold text-[var(--pv-accent)]">{invoices.length}</p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">Total Invoices</p>
         </div>
       </div>
 
       {/* Filter tabs */}
-      <div className="flex gap-1 bg-white border border-[var(--pv-accent-tint)] rounded-xl p-1 w-fit mb-6">
+      <div className="flex gap-1 bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-xl p-1 w-fit mb-6">
         {[
           { key: 'all',     label: 'All' },
           { key: 'pending', label: 'Pending' },
@@ -241,7 +241,7 @@ Pruview`
       {loading ? (
         <div className="text-center py-20 text-[var(--pv-muted)]">Loading…</div>
       ) : filtered.length === 0 ? (
-        <div className="text-center py-24 bg-white border border-[var(--pv-accent-tint)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl">
           <p className="text-[var(--pv-muted)]">No invoices found.</p>
         </div>
       ) : (
@@ -253,11 +253,11 @@ Pruview`
             const isEditing  = editingId === invoice.id
 
             return (
-              <div key={invoice.id} className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl overflow-hidden">
+              <div key={invoice.id} className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl overflow-hidden">
 
                 {/* Invoice header */}
                 <div
-                  className="px-6 py-5 flex items-center justify-between cursor-pointer hover:bg-[#faf9ff] transition-all"
+                  className="px-6 py-5 flex items-center justify-between cursor-pointer hover:bg-[var(--pv-accent-tint-hover)] transition-all"
                   onClick={() => setExpanded(isExpanded ? null : invoice.id)}
                 >
                   <div className="flex-1">
@@ -284,7 +284,7 @@ Pruview`
                     </div>
                     <div>
                       <p className="text-xs text-[var(--pv-muted)]">Balance</p>
-                      <p className={`font-bold ${balance > 0 ? 'text-red-500' : 'text-green-500'}`}>
+                      <p className={`font-bold ${balance > 0 ? 'text-red-600' : 'text-green-600'}`}>
                         ₹{balance.toLocaleString('en-IN')}
                       </p>
                     </div>
@@ -365,7 +365,7 @@ Pruview`
                               </div>
                             </div>
                             <button onClick={() => deletePayment(payment.id, invoice.id)}
-                              className="text-xs text-red-400 hover:text-red-600 transition-colors">
+                              className="text-xs text-red-600 hover:text-red-700 transition-colors">
                               Delete
                             </button>
                           </div>

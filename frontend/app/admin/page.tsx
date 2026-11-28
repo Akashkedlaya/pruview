@@ -103,7 +103,7 @@ export default function AdminHome() {
         </div>
 
         {/* Create folder */}
-        <div className="bg-white border border-[var(--pv-border)] rounded-2xl p-6 mb-8">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl p-6 mb-8">
           <p className="text-xs font-semibold tracking-widest uppercase text-[var(--pv-muted)] mb-3">
             New Gallery
           </p>
@@ -119,12 +119,12 @@ export default function AdminHome() {
             <button
               onClick={createFolder}
               disabled={creating || !newName.trim()}
-              className="px-6 py-3 bg-[var(--pv-ink)] text-white text-sm font-semibold rounded-xl hover:bg-[var(--pv-ink-hover)] disabled:opacity-40 transition-all"
+              className="px-6 py-3 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-hover)] disabled:opacity-40 transition-all"
             >
               {creating ? 'Creating…' : 'Create'}
             </button>
           </div>
-          {error && <p className="text-red-500 text-sm mt-3">{error}</p>}
+          {error && <p className="text-red-600 text-sm mt-3">{error}</p>}
         </div>
 
         {/* Folders list */}
@@ -142,7 +142,7 @@ export default function AdminHome() {
             {folders.map(folder => (
               <div key={folder.id}
                 onClick={() => router.push(`/admin/folders/${folder.id}`)}
-                className="bg-white border border-[var(--pv-border)] rounded-2xl px-6 py-5 flex items-center gap-4 cursor-pointer hover:border-[var(--pv-accent)] transition-all">
+                className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl px-6 py-5 flex items-center gap-4 cursor-pointer hover:border-[var(--pv-accent)] transition-all">
 
                 {/* Icon */}
                 <div className="w-10 h-10 rounded-xl bg-[var(--pv-bg)] border border-[var(--pv-border)] flex items-center justify-center flex-shrink-0">
@@ -167,7 +167,7 @@ export default function AdminHome() {
                   </button>
                   <button
                     onClick={() => deleteFolder(folder.id)}
-                    className="px-4 py-2 text-xs font-semibold text-[var(--pv-text-secondary)] border border-[var(--pv-border)] rounded-lg hover:border-red-300 hover:text-red-500 transition-all"
+                    className="px-4 py-2 text-xs font-semibold text-[var(--pv-text-secondary)] border border-[var(--pv-border)] rounded-lg hover:border-red-300 hover:text-red-600 transition-all"
                   >
                     Delete
                   </button>

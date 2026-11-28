@@ -121,12 +121,12 @@ export default function NewEnquiryPage() {
         <p className="text-sm mt-1" style={{ color: 'var(--pv-text-secondary)' }}>Add details for a new wedding lead</p>
       </div>
 
-      <div className="bg-white border border-[var(--pv-border)] rounded-2xl p-8">
+      <div className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl p-8">
         <div className="grid grid-cols-2 gap-6">
 
           {/* Couple Name */}
           <div>
-            <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">Couple Name <span className="text-red-400">*</span></label>
+            <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">Couple Name <span className="text-red-600">*</span></label>
             <input type="text" value={coupleName} onChange={e => setCoupleName(e.target.value)}
               placeholder="Isabella & Mason"
               className="w-full px-4 py-3 border border-[var(--pv-border)] rounded-xl text-sm text-[var(--pv-text)] placeholder-[var(--pv-muted)] focus:outline-none focus:border-[var(--pv-accent)] transition-all" />
@@ -134,7 +134,7 @@ export default function NewEnquiryPage() {
 
           {/* Phone */}
           <div>
-            <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">Phone Number <span className="text-red-400">*</span></label>
+            <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">Phone Number <span className="text-red-600">*</span></label>
             <input type="text" value={phone} onChange={e => setPhone(e.target.value)}
               placeholder="+91 98765 43210"
               className="w-full px-4 py-3 border border-[var(--pv-border)] rounded-xl text-sm text-[var(--pv-text)] placeholder-[var(--pv-muted)] focus:outline-none focus:border-[var(--pv-accent)] transition-all" />
@@ -223,7 +223,7 @@ export default function NewEnquiryPage() {
 
             {/* Dropdown list */}
             {dropdownOpen && (
-              <div className="absolute z-50 mt-1 w-full max-w-lg bg-white border border-[var(--pv-accent-tint)] rounded-xl shadow-lg overflow-hidden"
+              <div className="absolute z-50 mt-1 w-full max-w-lg bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-xl shadow-lg overflow-hidden"
                 style={{ maxHeight: '240px', overflowY: 'auto' }}>
                 {photographers.length === 0 ? (
                   <div className="px-4 py-3 text-sm text-[var(--pv-muted)]">No photographers added yet.</div>
@@ -282,7 +282,7 @@ export default function NewEnquiryPage() {
 
         </div>
 
-        {error && <p className="text-red-500 text-sm mt-4">{error}</p>}
+        {error && <p className="text-red-600 text-sm mt-4">{error}</p>}
 
         <div className="flex items-center justify-between mt-8 pt-6 border-t border-[var(--pv-accent-tint-hover)]">
           <button onClick={() => router.push('/admin/crm/enquiries')}

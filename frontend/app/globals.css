@@ -60,10 +60,41 @@ body {
      regardless of theme — unlike --pv-text, this never flips light. */
   --pv-ink: #0F172A;
   --pv-ink-hover: #334155;
+  /* Form-control fill. Separate from --pv-card so inputs stay visible both
+     on cards and directly on the page background. */
+  --pv-input: #FFFFFF;
 
   font-family: var(--font-inter), -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   background: var(--pv-bg);
   color: var(--pv-text);
+  color-scheme: light;
+}
+
+/* Surfaces must come from tokens, never bg-white / light hex values —
+   hardcoded light fills are what made text vanish in dark mode. Form
+   controls get a themed fill here (base layer, so any utility class on
+   the element still wins). */
+@layer base {
+  .pv-admin :where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
+    background-color: var(--pv-input);
+    color: var(--pv-text);
+  }
+}
+
+.pv-admin ::placeholder {
+  color: var(--pv-muted);
+  opacity: 1;
+}
+
+/* Dark mode: form-field outlines need >=3:1 against their surroundings
+   (WCAG 1.4.11), which the subtle card border can't give without making
+   every card heavy. Unlayered on purpose so it beats the border-color
+   utilities on the fields; focus keeps the accent outline. */
+.pv-admin[data-theme="dark"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
+  border-color: #6B7FA0;
+}
+.pv-admin[data-theme="dark"] :is(input, select, textarea):focus {
+  border-color: var(--pv-accent);
 }
 
 .pv-admin * {
@@ -73,7 +104,7 @@ body {
 .pv-admin[data-theme="dark"] {
   --pv-bg: #0F1A2C;
   --pv-card: #16233A;
-  --pv-border: #223349;
+  --pv-border: #2C3F5A;
   --pv-text: #F1F5F9;
   --pv-text-secondary: #CBD5E1;
   --pv-muted: #94A3B8;
@@ -81,11 +112,65 @@ body {
   --pv-accent-hover: #82BBFC;
   --pv-accent-tint: #1E2E45;
   --pv-accent-tint-hover: #24374F;
-  --pv-accent-active-bg: #60A5FA;
-  --pv-accent-active-text: #0F1A2C;
+  /* Sidebar active item: a blue-tinted surface with light text instead of
+     dark text on a mid-blue fill (which read as low contrast). */
+  --pv-accent-active-bg: #1E3A5F;
+  --pv-accent-active-text: #DBEAFE;
   --pv-accent-on: #0F1A2C;
   --pv-ink: #1E293B;
   --pv-ink-hover: #2A3B52;
+  --pv-input: #1B2A44;
+
+  /* Native controls (date pickers, selects, scrollbars) render dark. */
+  color-scheme: dark;
+
+  /* Status/avatar colors are written with Tailwind's light-theme palette
+     (bg-green-100 text-green-700, ...). Remap those shades here so every
+     pill, badge and avatar flips with the theme without per-component
+     dark: variants: pale tints become dark tinted surfaces, dark text
+     shades become light ones. Mid shades (300-500, used for solid dots
+     and buttons) are left as-is. */
+  --color-green-50:  color-mix(in srgb, #22c55e 10%, #16233A);
+  --color-green-100: color-mix(in srgb, #22c55e 18%, #16233A);
+  --color-green-200: color-mix(in srgb, #22c55e 32%, #16233A);
+  --color-green-600: #4ade80;
+  --color-green-700: #86efac;
+  --color-green-800: #bbf7d0;
+
+  --color-red-50:  color-mix(in srgb, #ef4444 10%, #16233A);
+  --color-red-100: color-mix(in srgb, #ef4444 18%, #16233A);
+  --color-red-200: color-mix(in srgb, #ef4444 32%, #16233A);
+  --color-red-600: #f87171;
+  --color-red-700: #fca5a5;
+
+  --color-blue-50:  color-mix(in srgb, #3b82f6 10%, #16233A);
+  --color-blue-100: color-mix(in srgb, #3b82f6 20%, #16233A);
+  --color-blue-200: color-mix(in srgb, #3b82f6 34%, #16233A);
+  --color-blue-600: #60a5fa;
+  --color-blue-700: #93c5fd;
+
+  --color-amber-50:  color-mix(in srgb, #f59e0b 10%, #16233A);
+  --color-amber-100: color-mix(in srgb, #f59e0b 18%, #16233A);
+  --color-amber-200: color-mix(in srgb, #f59e0b 32%, #16233A);
+  --color-amber-600: #fbbf24;
+  --color-amber-700: #fcd34d;
+
+  --color-orange-100: color-mix(in srgb, #f97316 18%, #16233A);
+  --color-orange-600: #fb923c;
+
+  --color-indigo-100: color-mix(in srgb, #6366f1 22%, #16233A);
+  --color-indigo-200: color-mix(in srgb, #6366f1 36%, #16233A);
+  --color-indigo-600: #a5b4fc;
+  --color-indigo-700: #c7d2fe;
+
+  --color-purple-200: color-mix(in srgb, #a855f7 34%, #16233A);
+  --color-purple-700: #e9d5ff;
+
+  --color-pink-200: color-mix(in srgb, #ec4899 34%, #16233A);
+  --color-pink-700: #fbcfe8;
+
+  --color-gray-100: #24374F;
+  --color-gray-600: #CBD5E1;
 }
 
 .pv-admin[data-theme="warm"] {

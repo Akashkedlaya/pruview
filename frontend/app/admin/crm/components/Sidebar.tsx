@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import Link from 'next/link'
 import { useRouter, usePathname } from 'next/navigation'
 import ThemeSwitcher from './ThemeSwitcher'
 import { getStoredUser } from '../../permissions'
@@ -95,14 +96,26 @@ const navItems = [
 ]
 
 
+function matches(path: string, itemPath: string) {
+  return path === itemPath || (itemPath !== '/admin/crm' && path.startsWith(itemPath))
+}
+
 export default function Sidebar() {
   const router   = useRouter()
   const pathname = usePathname()
   const [permissions, setPermissions] = useState<string[]>([])
+  // Highlight the clicked item immediately instead of waiting for the new
+  // route to finish loading — otherwise the old item stays active while the
+  // clicked one shows its hover state, so two items look selected.
+  const [pendingPath, setPendingPath] = useState<string | null>(null)
 
   useEffect(() => {
     setPermissions(getStoredUser()?.permissions ?? [])
   }, [])
+
+  useEffect(() => { setPendingPath(null) }, [pathname])
+
+  const activePath = pendingPath ?? pathname
 
   const visibleItems = navItems.filter(item => permissions.includes(item.permission))
 
@@ -112,23 +125,22 @@ export default function Sidebar() {
       {/* Nav */}
       <nav className="flex-1 px-3 py-4 mt-3">
         {visibleItems.map(item => {
-          const isActive = pathname === item.path ||
-            (item.path !== '/admin/crm' && pathname.startsWith(item.path))
+          const isActive = matches(activePath, item.path)
           return (
-            <button
+            <Link
               key={item.path}
-              onClick={() => router.push(item.path)}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-sm mb-1 transition-all text-left"
-              style={isActive
-                ? { backgroundColor: 'var(--pv-accent-active-bg)', color: 'var(--pv-accent-active-text)', fontWeight: 600 }
-                : { color: 'var(--pv-muted)' }
-              }
-              onMouseEnter={e => { if (!isActive) { e.currentTarget.style.backgroundColor = 'var(--pv-accent-tint-hover)'; e.currentTarget.style.color = 'var(--pv-text)' } }}
-              onMouseLeave={e => { if (!isActive) { e.currentTarget.style.backgroundColor = ''; e.currentTarget.style.color = 'var(--pv-muted)' } }}
+              href={item.path}
+              onClick={() => setPendingPath(item.path)}
+              aria-current={isActive ? 'page' : undefined}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-sm mb-1 transition-colors text-left ${
+                isActive
+                  ? 'bg-[var(--pv-accent-active-bg)] text-[var(--pv-accent-active-text)] font-semibold'
+                  : 'text-[var(--pv-muted)] hover:bg-[var(--pv-accent-tint-hover)] hover:text-[var(--pv-text)]'
+              }`}
             >
               <span className="flex-shrink-0">{item.icon}</span>
               {item.label}
-            </button>
+            </Link>
           )
         })}
       </nav>

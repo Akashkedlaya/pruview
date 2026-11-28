@@ -273,24 +273,24 @@ export default function UploadPage() {
                 onChange={e => setNewSubfolderName(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && createSubfolder()}
                 placeholder="e.g. Ceremony"
-                className="flex-1 px-4 py-2.5 border border-[var(--pv-border)] rounded-xl text-sm text-[var(--pv-text)] bg-white placeholder-[var(--pv-muted)] focus:outline-none focus:border-[var(--pv-accent)] focus:ring-1 focus:ring-[var(--pv-accent)] transition-all"
+                className="flex-1 px-4 py-2.5 border border-[var(--pv-border)] rounded-xl text-sm text-[var(--pv-text)] bg-[var(--pv-input)] placeholder-[var(--pv-muted)] focus:outline-none focus:border-[var(--pv-accent)] focus:ring-1 focus:ring-[var(--pv-accent)] transition-all"
               />
               <button
                 onClick={createSubfolder}
                 disabled={creatingSubfolder || !newSubfolderName.trim()}
-                className="px-5 py-2.5 bg-[var(--pv-ink)] text-white text-sm font-semibold rounded-xl hover:bg-[var(--pv-ink-hover)] disabled:opacity-40 transition-all"
+                className="px-5 py-2.5 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-hover)] disabled:opacity-40 transition-all"
               >
                 {creatingSubfolder ? 'Creating…' : '+ Subfolder'}
               </button>
             </div>
-            {subError && <p className="text-red-500 text-sm mb-4">{subError}</p>}
+            {subError && <p className="text-red-600 text-sm mb-4">{subError}</p>}
 
             {folder.children.length > 0 && (
               <div className="flex flex-col gap-2">
                 {folder.children.map(sub => (
                   <div key={sub.id}
                     onClick={() => router.push(`/admin/folders/${sub.id}`)}
-                    className="bg-white border border-[var(--pv-border)] rounded-xl px-5 py-3.5 flex items-center gap-4 cursor-pointer hover:border-[var(--pv-accent)] transition-all">
+                    className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-xl px-5 py-3.5 flex items-center gap-4 cursor-pointer hover:border-[var(--pv-accent)] transition-all">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--pv-muted)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="flex-shrink-0"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                     <div className="flex-1 min-w-0">
                       <p className="font-semibold text-sm text-[var(--pv-text)] truncate">{sub.name}</p>
@@ -314,7 +314,7 @@ export default function UploadPage() {
           onClick={() => fileInput.current?.click()}
           onDragOver={e => e.preventDefault()}
           onDrop={e => { e.preventDefault(); handleFiles(e.dataTransfer.files) }}
-          className="border-2 border-dashed border-[var(--pv-border)] rounded-2xl p-12 text-center cursor-pointer hover:border-[var(--pv-accent)] transition-all mb-8 bg-white"
+          className="border-2 border-dashed border-[var(--pv-border)] rounded-2xl p-12 text-center cursor-pointer hover:border-[var(--pv-accent)] transition-all mb-8 bg-[var(--pv-card)]"
         >
           <div className="w-12 h-12 bg-[var(--pv-bg)] border border-[var(--pv-border)] rounded-xl flex items-center justify-center mx-auto mb-3">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--pv-muted)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -351,7 +351,7 @@ export default function UploadPage() {
           onChange={e => e.target.files && handleFiles(e.target.files)}
         />
 
-        {error && <p className="text-red-500 text-sm mb-6">{error}</p>}
+        {error && <p className="text-red-600 text-sm mb-6">{error}</p>}
 
         {/* Images grid */}
         {folder.images.length === 0 ? (

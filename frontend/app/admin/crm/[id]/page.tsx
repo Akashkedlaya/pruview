@@ -208,7 +208,7 @@ export default function EventDetail() {
     <div className="min-h-screen" style={{ backgroundColor: 'var(--pv-accent-tint-hover)' }}>
 
       {/* Header */}
-      <div className="bg-white border-b border-[var(--pv-accent-tint)] px-8 py-5">
+      <div className="bg-[var(--pv-card)] border-b border-[var(--pv-accent-tint)] px-8 py-5">
         <div className="flex items-center gap-4 mb-1">
           <button onClick={() => router.push('/admin/crm')}
             className="w-8 h-8 flex items-center justify-center border border-[var(--pv-border)] rounded-lg text-[var(--pv-text-secondary)] hover:bg-[var(--pv-accent-tint-hover)] transition-all">
@@ -222,7 +222,7 @@ export default function EventDetail() {
               Edit Event Schedule • {formatFullDate(event.startDate, event.endDate)}
             </p>
           </div>
-          <button onClick={deleteEvent} className="text-sm text-red-400 hover:text-red-600 transition-colors">
+          <button onClick={deleteEvent} className="text-sm text-red-600 hover:text-red-700 transition-colors">
             Delete Event
           </button>
         </div>
@@ -236,8 +236,8 @@ export default function EventDetail() {
             <div key={day.id}
               className={`flex items-center gap-1 pl-5 pr-1.5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap transition-all ${
                 activeDay === index
-                  ? 'bg-[var(--pv-ink)] text-white'
-                  : 'bg-white text-[var(--pv-text-secondary)] border border-[var(--pv-border)] hover:border-[var(--pv-accent)]'
+                  ? 'bg-[var(--pv-accent)] text-[var(--pv-accent-on)]'
+                  : 'bg-[var(--pv-card)] text-[var(--pv-text-secondary)] border border-[var(--pv-border)] hover:border-[var(--pv-accent)]'
               }`}
             >
               <button onClick={() => { setActiveDay(index); setActiveSlot(null) }}>
@@ -249,8 +249,8 @@ export default function EventDetail() {
                   title="Delete day"
                   className={`w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
                     activeDay === index
-                      ? 'text-white/60 hover:text-white hover:bg-white/20'
-                      : 'text-[var(--pv-muted)] hover:text-red-500 hover:bg-red-50'
+                      ? 'text-[var(--pv-accent-on)]/70 hover:text-[var(--pv-accent-on)] hover:bg-black/10'
+                      : 'text-[var(--pv-muted)] hover:text-red-600 hover:bg-red-50'
                   }`}
                 >
                   <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -284,7 +284,7 @@ export default function EventDetail() {
                 return (
                   <div key={slot.key}
                     onClick={() => selectSlot(slot.key)}
-                    className={`bg-white rounded-2xl border p-5 cursor-pointer transition-all ${
+                    className={`bg-[var(--pv-card)] rounded-2xl border p-5 cursor-pointer transition-all ${
                       isSelected ? 'border-[var(--pv-accent)] ring-2 ring-[var(--pv-accent-tint)]' : 'border-[var(--pv-border)] hover:border-[var(--pv-accent)]'
                     }`}
                   >
@@ -326,7 +326,7 @@ export default function EventDetail() {
                           <div key={b.id} className="flex items-center gap-2 bg-[var(--pv-accent-tint-hover)] px-3 py-1.5 rounded-full text-xs">
                             <span className="font-medium text-[var(--pv-accent)]">{b.photographer.name}</span>
                             <button onClick={e => { e.stopPropagation(); cancelBooking(b.id, activeDay) }}
-                              className="text-[var(--pv-muted)] hover:text-red-500 transition-colors">
+                              className="text-[var(--pv-muted)] hover:text-red-600 transition-colors">
                               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                             </button>
                           </div>
@@ -342,7 +342,7 @@ export default function EventDetail() {
           {/* Right — Slot details form */}
           <div className="col-span-2">
             {activeSlot ? (
-              <div className="bg-white rounded-2xl border border-[var(--pv-accent-tint)] p-6 sticky top-6">
+              <div className="bg-[var(--pv-card)] rounded-2xl border border-[var(--pv-accent-tint)] p-6 sticky top-6">
                 <div className="flex items-center justify-between mb-1">
                   <h3 className="font-bold text-[var(--pv-text)]">
                     {SLOTS.find(s => s.key === activeSlot)?.label} Slot Details
@@ -379,7 +379,7 @@ export default function EventDetail() {
                                   {p?.name[0]}
                                 </span>
                                 <span>{p?.name.split(' ')[0]} {p?.name.split(' ')[1]?.[0]}.</span>
-                                <button onClick={() => togglePhotographer(pid)} className="hover:text-red-500 ml-0.5"><svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+                                <button onClick={() => togglePhotographer(pid)} className="hover:text-red-600 ml-0.5"><svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
                               </div>
                             )
                           })}
@@ -439,7 +439,7 @@ export default function EventDetail() {
                 </div>
               </div>
             ) : (
-              <div className="bg-white rounded-2xl border border-dashed border-[var(--pv-accent-tint)] p-8 text-center h-fit">
+              <div className="bg-[var(--pv-card)] rounded-2xl border border-dashed border-[var(--pv-accent-tint)] p-8 text-center h-fit">
                 <div className="w-12 h-12 bg-[var(--pv-accent-tint-hover)] rounded-xl flex items-center justify-center mx-auto mb-3">
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 8 8 12 12 16"/><line x1="16" y1="12" x2="8" y2="12"/></svg>
                 </div>
@@ -453,7 +453,7 @@ export default function EventDetail() {
       {/* WhatsApp confirmation */}
       {whatsappLinks.length > 0 && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl p-8 w-full max-w-md">
+          <div className="bg-[var(--pv-card)] rounded-2xl p-8 w-full max-w-md">
             <div className="text-center mb-6">
               <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-3">
                 <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>

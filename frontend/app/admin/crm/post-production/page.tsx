@@ -175,16 +175,16 @@ export default function PostProductionPage() {
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-4 mb-8">
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
           <p className="text-3xl font-bold text-[var(--pv-accent)]">{events.length}</p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">In Post Production</p>
         </div>
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
-          <p className="text-3xl font-bold text-red-500">{overdueEvents.length}</p>
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+          <p className="text-3xl font-bold text-red-600">{overdueEvents.length}</p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">Overdue</p>
         </div>
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
-          <p className="text-3xl font-bold text-green-500">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+          <p className="text-3xl font-bold text-green-600">
             {events.filter(e => getProgress(e.postProductionTasks) === 100).length}
           </p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">Tasks Complete</p>
@@ -194,7 +194,7 @@ export default function PostProductionPage() {
       {loading ? (
         <div className="text-center py-20 text-[var(--pv-muted)]">Loading…</div>
       ) : events.length === 0 ? (
-        <div className="text-center py-24 bg-white border border-[var(--pv-accent-tint)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl">
           <div className="w-16 h-16 bg-green-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="20 6 9 17 4 12"/>
@@ -213,13 +213,13 @@ export default function PostProductionPage() {
             const overdue     = isOverdue(event.deliveryDeadline)
 
             return (
-              <div key={event.id} className={`bg-white border rounded-2xl overflow-hidden transition-all ${
+              <div key={event.id} className={`bg-[var(--pv-card)] border rounded-2xl overflow-hidden transition-all ${
                 overdue ? 'border-red-200' : 'border-[var(--pv-accent-tint)]'
               }`}>
 
                 {/* Card header */}
                 <div
-                  className="px-6 py-5 flex items-center justify-between cursor-pointer hover:bg-[#faf9ff] transition-all"
+                  className="px-6 py-5 flex items-center justify-between cursor-pointer hover:bg-[var(--pv-accent-tint-hover)] transition-all"
                   onClick={() => {
                     setExpanded(isExpanded ? null : event.id)
                     if (!isExpanded && event.postProductionTasks.length === 0) {
@@ -293,7 +293,7 @@ export default function PostProductionPage() {
                           Paid: <span className="font-semibold text-green-600">₹{totalPaid.toLocaleString('en-IN')}</span>
                         </span>
                         <span className="text-[var(--pv-muted)]">
-                          Balance: <span className="font-semibold text-red-500">₹{balance.toLocaleString('en-IN')}</span>
+                          Balance: <span className="font-semibold text-red-600">₹{balance.toLocaleString('en-IN')}</span>
                         </span>
                       </div>
                       <button

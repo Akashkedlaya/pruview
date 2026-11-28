@@ -159,7 +159,7 @@ export default function UsersPage() {
   if (allowed === false) {
     return (
       <div className="p-8">
-        <div className="text-center py-24 bg-white border border-[var(--pv-border)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl">
           <p className="text-[var(--pv-text)] font-semibold mb-1">You don't have access to this page.</p>
           <p className="text-[var(--pv-muted)] text-sm">Only Admin users can manage users.</p>
         </div>
@@ -192,11 +192,11 @@ export default function UsersPage() {
 
       {/* Users list */}
       {users.length === 0 ? (
-        <div className="text-center py-24 bg-white border border-[var(--pv-border)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl">
           <p className="text-[var(--pv-muted)]">No users yet. Add your first team member.</p>
         </div>
       ) : (
-        <div className="bg-white border border-[var(--pv-border)] rounded-2xl overflow-hidden">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl overflow-hidden">
           {users.map((u, index) => (
             <div
               key={u.id}
@@ -239,7 +239,7 @@ export default function UsersPage() {
                 <button
                   onClick={() => deleteUser(u.id)}
                   disabled={currentUser?.id === u.id}
-                  className="px-4 py-2 border border-red-100 text-red-400 text-sm font-medium rounded-xl hover:bg-red-50 disabled:opacity-30 transition-all"
+                  className="px-4 py-2 border border-red-200 text-red-600 text-sm font-medium rounded-xl hover:bg-red-50 disabled:opacity-30 transition-all"
                 >
                   Delete
                 </button>
@@ -252,7 +252,7 @@ export default function UsersPage() {
       {/* Add/Edit Modal */}
       {showModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg overflow-hidden">
+          <div className="bg-[var(--pv-card)] rounded-2xl w-full max-w-lg overflow-hidden">
 
             <div className="flex items-center justify-between px-8 py-6 border-b border-[var(--pv-border)]">
               <div>
@@ -274,13 +274,14 @@ export default function UsersPage() {
             <div className="px-8 py-6 flex flex-col gap-5">
               <div>
                 <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">
-                  Email {!editingId && <span className="text-red-400">*</span>}
+                  Email {!editingId && <span className="text-red-600">*</span>}
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={e => setEmail(e.target.value)}
                   disabled={!!editingId}
+                  autoComplete="off"
                   placeholder="teammate@pruview.com"
                   className="w-full px-4 py-3 border border-[var(--pv-border)] rounded-xl text-sm text-[var(--pv-text)] disabled:bg-[var(--pv-bg)] disabled:text-[var(--pv-muted)] focus:outline-none focus:border-[var(--pv-accent)] transition-all"
                 />
@@ -320,19 +321,20 @@ export default function UsersPage() {
 
               <div>
                 <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">
-                  {editingId ? 'New Password' : 'Password'} {!editingId && <span className="text-red-400">*</span>}
+                  {editingId ? 'New Password' : 'Password'} {!editingId && <span className="text-red-600">*</span>}
                   {editingId && <span className="text-[var(--pv-muted)] font-normal ml-1">(leave blank to keep current)</span>}
                 </label>
                 <input
                   type="password"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  placeholder={editingId ? 'Enter a new password' : 'Set a password'}
                   className="w-full px-4 py-3 border border-[var(--pv-border)] rounded-xl text-sm text-[var(--pv-text)] focus:outline-none focus:border-[var(--pv-accent)] transition-all"
                 />
               </div>
 
-              {error && <p className="text-red-500 text-sm">{error}</p>}
+              {error && <p className="text-red-600 text-sm">{error}</p>}
             </div>
 
             <div className="flex gap-3 px-8 py-5 border-t border-[var(--pv-border)]">

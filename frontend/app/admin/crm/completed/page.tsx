@@ -71,7 +71,7 @@ export default function CompletedPage() {
   if (allowed === false) {
     return (
       <div className="p-8">
-        <div className="text-center py-24 bg-white border border-[var(--pv-border)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl">
           <p className="text-[var(--pv-text)] font-semibold mb-1">You don't have access to this page.</p>
           <p className="text-[var(--pv-muted)] text-sm">Completed events are only visible to Admin users.</p>
         </div>
@@ -93,11 +93,11 @@ export default function CompletedPage() {
 
       {/* Stats */}
       <div className="grid grid-cols-2 gap-4 mb-8">
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
-          <p className="text-3xl font-bold text-green-500">{events.length}</p>
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+          <p className="text-3xl font-bold text-green-600">{events.length}</p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">Events Completed</p>
         </div>
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5">
           <p className="text-3xl font-bold text-[var(--pv-accent)]">₹{totalRevenue.toLocaleString('en-IN')}</p>
           <p className="text-sm text-[var(--pv-muted)] mt-1">Total Revenue</p>
         </div>
@@ -105,7 +105,7 @@ export default function CompletedPage() {
 
       {/* Filters */}
       <div className="flex items-center gap-3 mb-6 flex-wrap">
-        <div className="flex gap-1 bg-white border border-[var(--pv-accent-tint)] rounded-xl p-1">
+        <div className="flex gap-1 bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-xl p-1">
           {[
             { key: 'all',        label: 'All Time' },
             { key: 'this-month', label: 'This Month' },
@@ -150,11 +150,11 @@ export default function CompletedPage() {
       {loading ? (
         <div className="text-center py-20 text-[var(--pv-muted)]">Loading…</div>
       ) : events.length === 0 ? (
-        <div className="text-center py-24 bg-white border border-[var(--pv-accent-tint)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl">
           <p className="text-[var(--pv-muted)]">No completed events found for this period.</p>
         </div>
       ) : (
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl overflow-hidden">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl overflow-hidden">
           <div className="grid grid-cols-6 px-6 py-3 border-b border-[var(--pv-accent-tint-hover)] text-xs font-semibold text-[var(--pv-muted)] uppercase tracking-wider">
             <span className="col-span-2">Couple</span>
             <span>Event Dates</span>
@@ -166,7 +166,7 @@ export default function CompletedPage() {
             <div
               key={event.id}
               onClick={() => router.push(`/admin/crm/${event.id}`)}
-              className="grid grid-cols-6 px-6 py-4 border-b border-[var(--pv-accent-tint-hover)] last:border-0 hover:bg-[#faf9ff] cursor-pointer transition-all items-center"
+              className="grid grid-cols-6 px-6 py-4 border-b border-[var(--pv-accent-tint-hover)] last:border-0 hover:bg-[var(--pv-accent-tint-hover)] cursor-pointer transition-all items-center"
             >
               <div className="col-span-2">
                 <p className="font-semibold text-[var(--pv-text)]">{event.coupleName}</p>

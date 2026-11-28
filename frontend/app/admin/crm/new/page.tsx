@@ -137,7 +137,7 @@ export default function NewWedding() {
     <div className="min-h-screen" style={{ backgroundColor: 'var(--pv-accent-tint-hover)' }}>
 
       {/* Header */}
-      <div className="bg-white border-b border-[var(--pv-accent-tint)] px-8 py-5 flex items-center gap-4">
+      <div className="bg-[var(--pv-card)] border-b border-[var(--pv-accent-tint)] px-8 py-5 flex items-center gap-4">
         <button onClick={() => router.push('/admin/crm')}
           className="w-8 h-8 flex items-center justify-center border border-[var(--pv-border)] rounded-lg text-[var(--pv-text-secondary)] hover:bg-[var(--pv-accent-tint-hover)] transition-all">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
@@ -153,7 +153,7 @@ export default function NewWedding() {
       <div className="p-8 grid grid-cols-5 gap-6 max-w-7xl mx-auto">
 
         {/* Left — Wedding Details */}
-        <div className="col-span-2 bg-white rounded-2xl border border-[var(--pv-accent-tint)] p-6 h-fit">
+        <div className="col-span-2 bg-[var(--pv-card)] rounded-2xl border border-[var(--pv-accent-tint)] p-6 h-fit">
           <h2 className="text-lg font-bold text-[var(--pv-text)] mb-1">1. Wedding Details</h2>
           <p className="text-[var(--pv-muted)] text-sm mb-6">Basic information about the couple</p>
 
@@ -207,13 +207,13 @@ export default function NewWedding() {
               />
             </div>
 
-            {error && <p className="text-red-500 text-sm">{error}</p>}
+            {error && <p className="text-red-600 text-sm">{error}</p>}
 
             <button onClick={saveDetails}
               disabled={savingDetails || !coupleName.trim() || !startDate || !endDate}
               className={`w-full py-3 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 ${
                 detailsSaved
-                  ? 'bg-[#f0fdf4] text-green-700 border border-green-200'
+                  ? 'bg-green-50 text-green-700 border border-green-200'
                   : 'bg-[var(--pv-accent)] text-[var(--pv-accent-on)] hover:bg-[var(--pv-accent-hover)] disabled:opacity-40'
               }`}
             >
@@ -223,7 +223,7 @@ export default function NewWedding() {
         </div>
 
         {/* Right — Event Schedule */}
-        <div className="col-span-3 bg-white rounded-2xl border border-[var(--pv-accent-tint)] p-6">
+        <div className="col-span-3 bg-[var(--pv-card)] rounded-2xl border border-[var(--pv-accent-tint)] p-6">
           <h2 className="text-lg font-bold text-[var(--pv-text)] mb-1">2. Event Schedule</h2>
           <p className="text-[var(--pv-muted)] text-sm mb-6">Plan events and assign photographers for each day</p>
 
@@ -242,12 +242,12 @@ export default function NewWedding() {
                   <button key={i} onClick={() => setActiveDay(i)}
                     className={`flex flex-col items-center px-4 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap transition-all border ${
                       activeDay === i
-                        ? 'bg-[var(--pv-ink)] text-white border-[var(--pv-ink)]'
-                        : 'bg-white text-[var(--pv-text-secondary)] border-[var(--pv-border)] hover:border-[var(--pv-accent)]'
+                        ? 'bg-[var(--pv-accent)] text-[var(--pv-accent-on)] border-[var(--pv-accent)]'
+                        : 'bg-[var(--pv-card)] text-[var(--pv-text-secondary)] border-[var(--pv-border)] hover:border-[var(--pv-accent)]'
                     }`}
                   >
                     <span className="font-semibold">Day {i + 1}</span>
-                    <span className={`text-xs mt-0.5 ${activeDay === i ? 'text-white/60' : 'text-[var(--pv-muted)]'}`}>
+                    <span className={`text-xs mt-0.5 ${activeDay === i ? 'text-[var(--pv-accent-on)]/70' : 'text-[var(--pv-muted)]'}`}>
                       {getDayDate(i)}
                     </span>
                   </button>
@@ -267,12 +267,12 @@ export default function NewWedding() {
                     <button key={slot.key} onClick={() => setActiveSlot(slot.key)}
                       className={`flex flex-col items-center py-4 px-3 rounded-xl border transition-all ${
                         isActive    ? 'bg-[var(--pv-accent)] text-[var(--pv-accent-on)] border-[var(--pv-accent)]'
-                        : hasBooking ? 'bg-[#f0fdf4] text-green-700 border-green-200'
-                        : 'bg-[#fafafa] text-[var(--pv-text-secondary)] border-[var(--pv-border)] hover:border-[var(--pv-accent)]'
+                        : hasBooking ? 'bg-green-50 text-green-700 border-green-200'
+                        : 'bg-[var(--pv-bg)] text-[var(--pv-text-secondary)] border-[var(--pv-border)] hover:border-[var(--pv-accent)]'
                       }`}
                     >
                       <span className="font-semibold text-sm">{slot.label}</span>
-                      <span className={`text-xs mt-0.5 ${isActive ? 'text-white/70' : 'text-[var(--pv-muted)]'}`}>
+                      <span className={`text-xs mt-0.5 ${isActive ? 'text-[var(--pv-accent-on)]/70' : 'text-[var(--pv-muted)]'}`}>
                         {slot.time}
                       </span>
                     </button>
@@ -310,7 +310,7 @@ export default function NewWedding() {
                             return (
                               <div key={id} className="flex items-center gap-1.5 bg-[var(--pv-accent-tint)] text-[var(--pv-accent)] px-3 py-1 rounded-full text-xs font-medium">
                                 <span>{p?.name}</span>
-                                <button onClick={() => togglePhotographer(id)} className="hover:text-red-500 ml-1"><svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+                                <button onClick={() => togglePhotographer(id)} className="hover:text-red-600 ml-1"><svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
                               </div>
                             )
                           })}

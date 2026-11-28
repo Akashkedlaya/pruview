@@ -201,7 +201,7 @@ export default function PhotographersPage() {
             value={search}
             onChange={e => setSearch(e.target.value)}
             placeholder="Search name or specialty..."
-            className="w-full pl-9 pr-4 py-2.5 border border-[var(--pv-accent-tint)] rounded-xl text-sm text-[var(--pv-text)] bg-white focus:outline-none focus:border-[var(--pv-accent)] transition-all"
+            className="w-full pl-9 pr-4 py-2.5 border border-[var(--pv-accent-tint)] rounded-xl text-sm text-[var(--pv-text)] bg-[var(--pv-input)] focus:outline-none focus:border-[var(--pv-accent)] transition-all"
           />
         </div>
 
@@ -223,7 +223,7 @@ export default function PhotographersPage() {
           { label: 'Available',     value: photographers.filter(p => p.status === 'AVAILABLE').length,     dot: 'bg-green-500' },
           { label: 'On Assignment', value: photographers.filter(p => p.status === 'ON_ASSIGNMENT').length, dot: 'bg-blue-500' },
         ].map(stat => (
-          <div key={stat.label} className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl p-5 flex items-center gap-4">
+          <div key={stat.label} className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl p-5 flex items-center gap-4">
             <div className={`w-3 h-3 rounded-full ${stat.dot}`} />
             <div>
               <p className="text-2xl font-bold text-[var(--pv-text)]">{stat.value}</p>
@@ -237,7 +237,7 @@ export default function PhotographersPage() {
       {loading ? (
         <div className="text-center py-20 text-[var(--pv-muted)]">Loading…</div>
       ) : filtered.length === 0 ? (
-        <div className="text-center py-24 bg-white border border-[var(--pv-accent-tint)] rounded-2xl">
+        <div className="text-center py-24 bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl">
           <div className="w-14 h-14 bg-[var(--pv-accent-tint-hover)] rounded-2xl flex items-center justify-center mx-auto mb-4">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--pv-accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
           </div>
@@ -250,11 +250,11 @@ export default function PhotographersPage() {
           </button>
         </div>
       ) : (
-        <div className="bg-white border border-[var(--pv-accent-tint)] rounded-2xl overflow-hidden">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-accent-tint)] rounded-2xl overflow-hidden">
           {filtered.map((p, index) => (
             <div
               key={p.id}
-              className={`flex items-center gap-5 px-6 py-5 hover:bg-[#faf9ff] transition-all ${
+              className={`flex items-center gap-5 px-6 py-5 hover:bg-[var(--pv-accent-tint-hover)] transition-all ${
                 index !== filtered.length - 1 ? 'border-b border-[var(--pv-accent-tint-hover)]' : ''
               }`}
             >
@@ -303,7 +303,7 @@ export default function PhotographersPage() {
                 </button>
                 <button
                   onClick={() => deletePhotographer(p.id)}
-                  className="px-4 py-2 border border-red-100 text-red-400 text-sm font-medium rounded-xl hover:bg-red-50 transition-all"
+                  className="px-4 py-2 border border-red-200 text-red-600 text-sm font-medium rounded-xl hover:bg-red-50 transition-all"
                 >
                   Delete
                 </button>
@@ -316,7 +316,7 @@ export default function PhotographersPage() {
       {/* Add/Edit Photographer Modal */}
       {showModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg overflow-hidden">
+          <div className="bg-[var(--pv-card)] rounded-2xl w-full max-w-lg overflow-hidden">
 
             {/* Modal Header */}
             <div className="flex items-center justify-between px-8 py-6 border-b border-[var(--pv-accent-tint-hover)]">
@@ -350,7 +350,7 @@ export default function PhotographersPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">
-                    Name <span className="text-red-400">*</span>
+                    Name <span className="text-red-600">*</span>
                   </label>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--pv-muted)]"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
@@ -365,7 +365,7 @@ export default function PhotographersPage() {
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">
-                    Specialised <span className="text-red-400">*</span>
+                    Specialised <span className="text-red-600">*</span>
                   </label>
                   <select
                     value={specialization}
@@ -384,7 +384,7 @@ export default function PhotographersPage() {
               {/* Phone */}
               <div>
                 <label className="block text-sm font-semibold text-[var(--pv-text-secondary)] mb-2">
-                  Mobile Number <span className="text-red-400">*</span>
+                  Mobile Number <span className="text-red-600">*</span>
                 </label>
                 <div className="relative">
                   <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--pv-muted)]"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07A19.5 19.5 0 0 1 4.69 13.6 19.79 19.79 0 0 1 1.61 5a2 2 0 0 1 1.99-2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L7.91 9a16 16 0 0 0 6 6l.92-.92a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
@@ -441,7 +441,7 @@ export default function PhotographersPage() {
               )}
 
               {error && (
-                <p className="text-red-500 text-sm">{error}</p>
+                <p className="text-red-600 text-sm">{error}</p>
               )}
 
               {/* Footer note */}

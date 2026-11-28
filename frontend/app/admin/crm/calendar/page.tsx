@@ -130,13 +130,13 @@ export default function CalendarPage() {
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-3xl font-bold text-[var(--pv-text)]">{MONTHS[currentMonth]} {currentYear}</h1>
           <div className="flex items-center gap-2">
-            <button onClick={prevMonth} className="w-9 h-9 flex items-center justify-center bg-white border border-[var(--pv-border)] rounded-lg hover:bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)] transition-all font-bold">&lsaquo;</button>
-            <button onClick={nextMonth} className="w-9 h-9 flex items-center justify-center bg-white border border-[var(--pv-border)] rounded-lg hover:bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)] transition-all font-bold">&rsaquo;</button>
+            <button onClick={prevMonth} className="w-9 h-9 flex items-center justify-center bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-lg hover:bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)] transition-all font-bold">&lsaquo;</button>
+            <button onClick={nextMonth} className="w-9 h-9 flex items-center justify-center bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-lg hover:bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)] transition-all font-bold">&rsaquo;</button>
             <button onClick={() => router.push('/admin/crm/new')} className="ml-2 px-4 py-2 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-hover)] transition-all">+ Add Event</button>
           </div>
         </div>
 
-        <div className="bg-white border border-[var(--pv-border)] rounded-2xl overflow-hidden shadow-sm">
+        <div className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl overflow-hidden shadow-sm">
           <div className="grid grid-cols-7 border-b border-[var(--pv-border)]">
             {DAYS_SHORT.map(d => <div key={d} className="py-3 text-center text-xs font-semibold text-[var(--pv-muted)] uppercase tracking-wider">{d}</div>)}
           </div>
@@ -146,7 +146,7 @@ export default function CalendarPage() {
               const isLastRow = Math.floor(index / 7) === Math.floor((calDays.length - 1) / 7)
               const border    = `${!isLastCol ? 'border-r' : ''} ${!isLastRow ? 'border-b' : ''} border-[var(--pv-border)]`
 
-              if (!day) return <div key={index} className={`min-h-[90px] bg-[#fafafa] ${border}`} />
+              if (!day) return <div key={index} className={`min-h-[90px] bg-[var(--pv-bg)] ${border}`} />
 
               const dateKey  = formatDateKey(day)
               const bookings = dateMap[dateKey] || []
@@ -159,7 +159,7 @@ export default function CalendarPage() {
                 <div
                   key={index}
                   onClick={() => setSelectedDate(isSelect ? null : dateKey)}
-                  className={`min-h-[90px] p-2 cursor-pointer transition-all ${border} ${isSelect ? 'bg-[var(--pv-accent-tint)] ring-2 ring-[var(--pv-accent)] ring-inset' : 'hover:bg-[#faf9ff]'}`}
+                  className={`min-h-[90px] p-2 cursor-pointer transition-all ${border} ${isSelect ? 'bg-[var(--pv-accent-tint)] ring-2 ring-[var(--pv-accent)] ring-inset' : 'hover:bg-[var(--pv-accent-tint-hover)]'}`}
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className={`text-sm font-semibold w-7 h-7 flex items-center justify-center rounded-full ${todayDay ? 'bg-[var(--pv-accent)] text-[var(--pv-accent-on)]' : isSelect ? 'text-[var(--pv-accent)] font-bold' : 'text-[var(--pv-text-secondary)]'}`}>{day}</span>
@@ -168,8 +168,8 @@ export default function CalendarPage() {
                   {bookings.length > 0 && (
                     <div className="flex flex-col gap-0.5 mt-1">
                       {bookings.length <= 2
-                        ? names.map((name, i) => <div key={i} className={`text-xs truncate rounded px-1.5 py-0.5 ${isSelect ? 'bg-[#ddd6fe] text-[var(--pv-accent)]' : 'bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)]'}`}>{name}</div>)
-                        : <div className={`text-xs rounded px-1.5 py-0.5 ${isSelect ? 'bg-[#ddd6fe] text-[var(--pv-accent)]' : 'bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)]'}`}>{bookings.length} Bookings</div>
+                        ? names.map((name, i) => <div key={i} className={`text-xs truncate rounded px-1.5 py-0.5 ${isSelect ? 'bg-[var(--pv-card)] text-[var(--pv-accent)]' : 'bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)]'}`}>{name}</div>)
+                        : <div className={`text-xs rounded px-1.5 py-0.5 ${isSelect ? 'bg-[var(--pv-card)] text-[var(--pv-accent)]' : 'bg-[var(--pv-accent-tint-hover)] text-[var(--pv-text-secondary)]'}`}>{bookings.length} Bookings</div>
                       }
                     </div>
                   )}
@@ -181,7 +181,7 @@ export default function CalendarPage() {
       </div>
 
       {/* Right Panel */}
-      <div className="w-96 bg-white border-l border-[var(--pv-border)] flex flex-col overflow-hidden flex-shrink-0">
+      <div className="w-96 bg-[var(--pv-card)] border-l border-[var(--pv-border)] flex flex-col overflow-hidden flex-shrink-0">
         {selectedDate ? (
           <>
             <div className="px-6 py-5 border-b border-[var(--pv-border)]">
@@ -213,7 +213,7 @@ export default function CalendarPage() {
                     {groups.length > 0 ? (
                       <div className="flex flex-col gap-3">
                         {groups.map((group, gi) => (
-                          <div key={gi} className="bg-white border border-[var(--pv-border)] rounded-xl p-4 shadow-sm">
+                          <div key={gi} className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-xl p-4 shadow-sm">
                             <div className="flex items-start justify-between mb-3">
                               <div>
                                 <p className="font-semibold text-[var(--pv-text)]">{group.eventName}</p>
