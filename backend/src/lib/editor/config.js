@@ -1,0 +1,58 @@
+// AI Photo Editor configuration. Every limit can be overridden with an
+// environment variable; defaults are sized for wedding RAW workflows.
+
+function int(name, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const v = Number.parseInt(process.env[name] ?? '', 10)
+  if (!Number.isFinite(v)) return fallback
+  return Math.min(Math.max(v, min), max)
+}
+
+const MB = 1024 * 1024
+const GB = 1024 * MB
+// sizeBytes columns are Postgres INTEGER, so a single file must stay < 2 GiB.
+const INT_MAX = 2147483647
+// S3 multipart: parts must be >= 5 MiB (except the last), at most 10,000 parts.
+const MIN_PART = 5 * MB
+
+function load() {
+  return {
+    bucket:         process.env.EDITOR_S3_BUCKET || '',
+    region:         process.env.EDITOR_S3_REGION || process.env.AWS_REGION || 'ap-south-1',
+    endpoint:       process.env.EDITOR_S3_ENDPOINT || undefined,           // e.g. MinIO for local testing
+    forcePathStyle: process.env.EDITOR_S3_FORCE_PATH_STYLE === 'true',
+
+    presignTtlSeconds:   int('EDITOR_PRESIGN_TTL_SECONDS', 900, { min: 60, max: 3600 }),
+    previewTtlSeconds:   int('EDITOR_PREVIEW_TTL_SECONDS', 300, { min: 60, max: 3600 }),
+
+    maxPhotoBytes:       int('EDITOR_MAX_FILE_BYTES', 500 * MB, { max: INT_MAX }),
+    maxReferenceBytes:   int('EDITOR_MAX_REFERENCE_BYTES', 50 * MB, { max: INT_MAX }),
+    maxPhotosPerProject: int('EDITOR_MAX_PHOTOS_PER_PROJECT', 3000),
+    maxReferences:       int('EDITOR_MAX_REFERENCES', 20),
+    maxProjectBytes:     int('EDITOR_MAX_PROJECT_BYTES', 300 * GB),
+    maxStudioBytes:      int('EDITOR_MAX_STUDIO_BYTES', 2000 * GB),
+
+    multipartThresholdBytes: int('EDITOR_MULTIPART_THRESHOLD_BYTES', 32 * MB, { min: MIN_PART }),
+    partSizeBytes:           int('EDITOR_MULTIPART_PART_BYTES', 16 * MB, { min: MIN_PART, max: 512 * MB }),
+
+    // Told to the browser; it uploads this many files at once.
+    uploadConcurrency: int('EDITOR_UPLOAD_CONCURRENCY', 4, { min: 1, max: 8 }),
+  }
+}
+
+const PHOTO_EXTENSIONS     = ['cr2', 'cr3', 'nef', 'arw', 'raf', 'dng', 'orf', 'rw2', 'jpg', 'jpeg', 'png']
+const RAW_EXTENSIONS       = ['cr2', 'cr3', 'nef', 'arw', 'raf', 'dng', 'orf', 'rw2']
+const REFERENCE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff']
+
+const REQUIRED_CATEGORIES = ['LOW_LIGHT', 'DAYLIGHT', 'INDOOR_OUTDOOR']
+const ALL_CATEGORIES      = ['LOW_LIGHT', 'DAYLIGHT', 'INDOOR_OUTDOOR', 'INDOOR', 'OUTDOOR', 'MIXED']
+
+const MAX_NAME_LENGTH    = 120
+const MAX_CONTEXT_LENGTH = 500
+const MAX_FILENAME_LENGTH = 255
+
+module.exports = {
+  load, MB, GB,
+  PHOTO_EXTENSIONS, RAW_EXTENSIONS, REFERENCE_EXTENSIONS,
+  REQUIRED_CATEGORIES, ALL_CATEGORIES,
+  MAX_NAME_LENGTH, MAX_CONTEXT_LENGTH, MAX_FILENAME_LENGTH,
+}

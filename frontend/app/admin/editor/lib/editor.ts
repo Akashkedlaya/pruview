@@ -48,12 +48,12 @@ export const PREVIEWABLE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp']
 
 // ── Imported photographs ───────────────────────────────────────────
 
-export const RAW_EXTENSIONS = ['cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2', 'dng', 'pef', 'srw', 'nrw', 'rwl', '3fr', 'iiq']
+// Must match the backend's PHOTO_EXTENSIONS (src/lib/editor/config.js).
+// RAW decoding compatibility is verified in a later phase.
+export const RAW_EXTENSIONS = ['cr2', 'cr3', 'nef', 'arw', 'raf', 'dng', 'orf', 'rw2']
 export const JPEG_EXTENSIONS = ['jpg', 'jpeg']
-export const IMPORT_EXTENSIONS = [...RAW_EXTENSIONS, ...JPEG_EXTENSIONS]
+export const IMPORT_EXTENSIONS = [...RAW_EXTENSIONS, ...JPEG_EXTENSIONS, 'png']
 
-// Upload lifecycle for each photograph. Phase 1 only ever uses 'queued';
-// Phase 2 moves files through the rest as they PUT to presigned S3 URLs.
 export type UploadStatus = 'queued' | 'uploading' | 'uploaded' | 'failed'
 
 export function extensionOf(filename: string): string {
@@ -140,27 +140,144 @@ export function hasErrors(errors: ValidationErrors): boolean {
 
 // ── Projects (list + processing screens) ───────────────────────────
 
-export type ProjectStatus = 'DRAFT' | 'UPLOADING' | 'ANALYSING' | 'EDITING' | 'READY' | 'FAILED'
+// Phase 2 statuses, derived server-side. Analysing/editing statuses arrive
+// with the processing engine.
+export type ProjectStatus = 'DRAFT' | 'UPLOADING' | 'UPLOAD_FAILED' | 'UPLOADED'
 
 export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
-  DRAFT:     'Draft',
-  UPLOADING: 'Uploading',
-  ANALYSING: 'Analysing',
-  EDITING:   'Editing',
-  READY:     'Ready for review',
-  FAILED:    'Failed',
+  DRAFT:         'Draft',
+  UPLOADING:     'Uploading',
+  UPLOAD_FAILED: 'Upload failed',
+  UPLOADED:      'Uploaded',
 }
 
-// Shape the Phase 2 API is expected to return for the landing page.
-// Optional fields stay undefined until the backend can report them, and
-// the UI shows "—" rather than inventing a value.
+export const PROJECT_STATUS_STYLES: Record<ProjectStatus, string> = {
+  DRAFT:         'bg-gray-100 text-gray-600',
+  UPLOADING:     'bg-blue-100 text-blue-700',
+  UPLOAD_FAILED: 'bg-red-100 text-red-700',
+  UPLOADED:      'bg-green-100 text-green-700',
+}
+
+// GET /api/editor/projects row.
 export type EditorProject = {
-  id: string
+  id: number
   name: string
   createdAt: string
-  photoCount: number
   status: ProjectStatus
-  estimatedDelivery?: string
+  photoCount: number
+  uploadedCount: number
+  failedCount: number
+  totalBytes: number
+  uploadedBytes: number
+  estimatedDelivery: string | null   // null until a processing engine exists
+}
+
+export type FileStatus = 'PENDING' | 'UPLOADING' | 'UPLOADED' | 'FAILED'
+
+export type ServerPhoto = {
+  id: number
+  originalFilename: string
+  clientFileKey: string
+  sizeBytes: number
+  extension: string
+  status: FileStatus
+  error: string | null
+  detectedFormat: string | null
+  uploadedAt: string | null
+}
+
+export type ServerReference = {
+  id: number
+  category: LightingCategory
+  context: string
+  originalFilename: string
+  sizeBytes: number
+  status: 'PENDING' | 'UPLOADED' | 'FAILED'
+  error: string | null
+  sortOrder: number
+}
+
+// GET /api/editor/projects/:id
+export type ProjectDetail = {
+  id: number
+  name: string
+  status: ProjectStatus
+  createdAt: string
+  references: ServerReference[]
+  photos: ServerPhoto[]
+  summary: {
+    photoCount: number
+    uploadedCount: number
+    failedCount: number
+    remainingCount: number
+    totalBytes: number
+    uploadedBytes: number
+    missingReferenceCategories: LightingCategory[]
+  }
+}
+
+export type EditorConfig = {
+  configured: boolean
+  uploadConcurrency: number
+  maxPhotoBytes: number
+  maxReferenceBytes: number
+  maxPhotosPerProject: number
+  maxReferences: number
+}
+
+// ── Upload maths (pure, unit tested) ────────────────────────────────
+
+export const MAX_UPLOAD_ATTEMPTS = 5
+
+// Exponential backoff with jitter: ~1s, 2s, 4s, 8s … capped at 30s.
+export function backoffDelay(attempt: number, random: () => number = Math.random): number {
+  const base = Math.min(30_000, 1000 * 2 ** attempt)
+  return Math.round(base * (0.5 + random() * 0.5))
+}
+
+// Measures real upload throughput over a sliding window, so time
+// remaining reflects what the connection is actually doing.
+export class ThroughputMeter {
+  private samples: { t: number; bytes: number }[] = []
+  private windowMs: number
+  constructor(windowMs = 10_000) { this.windowMs = windowMs }
+
+  // `totalBytes` is the cumulative number of bytes sent so far.
+  add(t: number, totalBytes: number) {
+    this.samples.push({ t, bytes: totalBytes })
+    const cutoff = t - this.windowMs
+    while (this.samples.length > 2 && this.samples[1].t < cutoff) this.samples.shift()
+  }
+
+  // Bytes per second, or null until there is at least ~1s of data.
+  rate(): number | null {
+    if (this.samples.length < 2) return null
+    const first = this.samples[0], last = this.samples[this.samples.length - 1]
+    const dt = last.t - first.t
+    if (dt < 1000) return null
+    return Math.max(0, (last.bytes - first.bytes) / (dt / 1000))
+  }
+
+  reset() { this.samples = [] }
+}
+
+export function estimateSecondsRemaining(remainingBytes: number, bytesPerSecond: number | null): number | null {
+  if (remainingBytes <= 0) return 0
+  if (!bytesPerSecond || bytesPerSecond < 1) return null
+  return remainingBytes / bytesPerSecond
+}
+
+export function formatDuration(seconds: number | null): string {
+  if (seconds === null) return 'Measuring…'
+  if (seconds < 60) return seconds < 5 ? 'A few seconds' : `About ${Math.ceil(seconds / 5) * 5} seconds`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `About ${minutes} minute${minutes === 1 ? '' : 's'}`
+  const h = Math.floor(minutes / 60), m = minutes % 60
+  return `About ${h} hr${m ? ` ${m} min` : ''}`
+}
+
+export function formatSpeed(bytesPerSecond: number | null): string {
+  return bytesPerSecond === null ? '—' : `${formatBytes(bytesPerSecond)}/s`
 }
 
 export type ProgressStep = 'upload' | 'analyse' | 'edit' | 'ready'

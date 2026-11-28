@@ -14,7 +14,7 @@ export default function PhaseNotice({ children }: { children: React.ReactNode })
 export function ComingSoonBadge() {
   return (
     <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-[var(--pv-accent-tint)] text-[var(--pv-accent)]">
-      Phase 2
+      Coming soon
     </span>
   )
 }

@@ -5,17 +5,14 @@ import {
   IMPORT_EXTENSIONS, RAW_EXTENSIONS, fileKey, formatBytes, isAcceptedImport, isRaw, type UploadStatus,
 } from '../lib/editor'
 
-// One selected photograph. Shaped for direct-to-S3 uploads in Phase 2:
-// the client asks the API for a presigned PUT URL per file (the same
-// pattern the Gallery uses at GET /api/folders/:id/upload-url), uploads
-// the bytes straight to S3, and records `s3Key`. Progress comes from the
-// XHR upload events. Phase 1 never uploads, so every file stays 'queued'.
+// One photograph selected before the project exists. Uploading starts
+// after "Create Project & Start Editing"; live progress is then shown on
+// the project page (see lib/uploadManager.ts).
 export type ImportFile = {
-  id: string
+  id: string        // fileKey(): name:size:lastModified
   file: File
   status: UploadStatus
-  progress: number   // 0–100
-  s3Key?: string
+  progress: number  // 0–100
 }
 
 const ACCEPT = IMPORT_EXTENSIONS.map(e => `.${e}`).join(',')
@@ -24,12 +21,13 @@ const PAGE = 100  // rows rendered at once; keeps the DOM light for 1,000+ files
 type Props = {
   files: ImportFile[]
   error?: string
+  maxBytes?: number
   onAdd: (files: ImportFile[]) => void
   onRemove: (id: string) => void
   onClear: () => void
 }
 
-export default function PhotoImport({ files, error, onAdd, onRemove, onClear }: Props) {
+export default function PhotoImport({ files, error, maxBytes, onAdd, onRemove, onClear }: Props) {
   const [dragging, setDragging] = useState(false)
   const [notice, setNotice] = useState('')
   const [visible, setVisible] = useState(PAGE)
@@ -41,9 +39,11 @@ export default function PhotoImport({ files, error, onAdd, onRemove, onClear }: 
     if (!list || list.length === 0) return
     const existing = new Set(files.map(f => f.id))
     const accepted: ImportFile[] = []
-    let rejected = 0, duplicates = 0
+    let rejected = 0, duplicates = 0, tooLarge = 0
     for (const file of Array.from(list)) {
       if (!isAcceptedImport(file.name)) { rejected++; continue }
+      if (maxBytes && file.size > maxBytes) { tooLarge++; continue }
+      if (file.size === 0) { rejected++; continue }
       const id = fileKey(file)
       if (existing.has(id)) { duplicates++; continue }
       existing.add(id)
@@ -51,7 +51,8 @@ export default function PhotoImport({ files, error, onAdd, onRemove, onClear }: 
     }
     if (accepted.length) onAdd(accepted)
     const parts = []
-    if (rejected) parts.push(`${rejected} file${rejected > 1 ? 's' : ''} skipped (not RAW or JPEG)`)
+    if (rejected) parts.push(`${rejected} file${rejected > 1 ? 's' : ''} skipped (not RAW, JPEG or PNG)`)
+    if (tooLarge) parts.push(`${tooLarge} file${tooLarge > 1 ? 's' : ''} over the ${formatBytes(maxBytes!)} limit`)
     if (duplicates) parts.push(`${duplicates} duplicate${duplicates > 1 ? 's' : ''} ignored`)
     setNotice(parts.join(' · '))
   }
@@ -74,7 +75,7 @@ export default function PhotoImport({ files, error, onAdd, onRemove, onClear }: 
           <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/>
         </svg>
         <span className="font-semibold text-[var(--pv-text)]">Drag and drop your photographs here</span>
-        <span className="text-sm text-[var(--pv-muted)]">RAW ({RAW_EXTENSIONS.slice(0, 6).map(e => e.toUpperCase()).join(', ')} and more) or JPEG</span>
+        <span className="text-sm text-[var(--pv-muted)]">RAW ({RAW_EXTENSIONS.map(e => e.toUpperCase()).join(', ')}), JPEG or PNG</span>
         <span className="mt-1 px-4 py-2 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl">Browse files</span>
       </label>
       <input id="photo-import" type="file" multiple accept={ACCEPT} className="sr-only"
@@ -86,7 +87,7 @@ export default function PhotoImport({ files, error, onAdd, onRemove, onClear }: 
       <div className="flex flex-wrap items-center justify-between gap-2 mt-4" aria-live="polite">
         <p className="text-sm text-[var(--pv-text-secondary)]">
           <strong className="text-[var(--pv-text)]">{files.length.toLocaleString('en-IN')}</strong> photograph{files.length === 1 ? '' : 's'} selected
-          {files.length > 0 && <> · {formatBytes(totalBytes)} · {rawCount.toLocaleString('en-IN')} RAW, {(files.length - rawCount).toLocaleString('en-IN')} JPEG</>}
+          {files.length > 0 && <> · {formatBytes(totalBytes)} · {rawCount.toLocaleString('en-IN')} RAW, {(files.length - rawCount).toLocaleString('en-IN')} JPEG/PNG</>}
         </p>
         {files.length > 0 && (
           <button type="button" onClick={() => { onClear(); setNotice(''); setVisible(PAGE) }} className="text-xs text-red-600 hover:underline">
@@ -114,7 +115,7 @@ export default function PhotoImport({ files, error, onAdd, onRemove, onClear }: 
                     <div className="h-full bg-[var(--pv-accent)]" style={{ width: `${f.progress}%` }} />
                   </div>
                   <span className="text-[11px] text-[var(--pv-muted)] w-24 text-right flex-shrink-0">
-                    {f.status === 'queued' ? 'Not uploaded' : f.status === 'uploading' ? `${f.progress}%` : f.status === 'uploaded' ? 'Uploaded' : 'Failed'}
+                    {f.status === 'queued' ? 'Ready' : f.status === 'uploading' ? `${f.progress}%` : f.status === 'uploaded' ? 'Uploaded' : 'Failed'}
                   </span>
                 </div>
               </div>

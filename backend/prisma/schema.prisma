@@ -18,6 +18,7 @@ model Admin {
   enquiries     Enquiry[]
   users         User[]
   notifications Notification[]
+  editingProjects EditingProject[]
 }
 
 // Shared per-tenant notification inbox — every User under an Admin
@@ -79,6 +80,7 @@ model User {
   adminId      Int
   admin        Admin    @relation(fields: [adminId], references: [id])
   createdAt    DateTime @default(now())
+  editingProjects EditingProject[]
 }
 
 model Folder {
@@ -230,4 +232,70 @@ model Payment {
   notes     String?
   invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+}
+// ── AI Photo Editor ────────────────────────────────────────────────
+// Files live in a dedicated private bucket (EDITOR_S3_BUCKET), never the
+// public Gallery bucket. Keys: {adminId}/{projectId}/{references|originals}/{uuid}.{ext}
+// Originals are stored byte-for-byte as uploaded and never modified.
+
+model EditingProject {
+  id          Int              @id @default(autoincrement())
+  adminId     Int
+  admin       Admin            @relation(fields: [adminId], references: [id])
+  createdById Int?
+  createdBy   User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  name        String
+  // DRAFT | UPLOADING | UPLOAD_FAILED | UPLOADED — derived server-side from
+  // the reference/photo rows; UPLOADED only when every required reference
+  // and every registered photo is uploaded and verified in S3.
+  status      String           @default("DRAFT")
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  references  ReferenceImage[]
+  photos      ProjectPhoto[]
+
+  @@index([adminId, createdAt])
+}
+
+model ReferenceImage {
+  id               Int            @id @default(autoincrement())
+  projectId        Int
+  project          EditingProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  category         String // LOW_LIGHT | DAYLIGHT | INDOOR_OUTDOOR | INDOOR | OUTDOOR | MIXED
+  context          String         @default("")
+  originalFilename String
+  s3Key            String         @unique
+  sizeBytes        Int
+  status           String         @default("PENDING") // PENDING | UPLOADED | FAILED
+  detectedFormat   String?
+  error            String?
+  sortOrder        Int            @default(0)
+  uploadedAt       DateTime?
+  createdAt        DateTime       @default(now())
+
+  @@index([projectId])
+}
+
+model ProjectPhoto {
+  id                Int            @id @default(autoincrement())
+  projectId         Int
+  project           EditingProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  originalFilename  String
+  // Browser-side identity (name:size:lastModified) so re-selecting the same
+  // file after a refresh resumes it instead of uploading it twice.
+  clientFileKey     String
+  s3Key             String         @unique
+  sizeBytes         Int
+  extension         String
+  status            String         @default("PENDING") // PENDING | UPLOADING | UPLOADED | FAILED
+  multipartUploadId String?
+  partSizeBytes     Int?
+  detectedFormat    String?
+  error             String?
+  uploadedAt        DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@unique([projectId, clientFileKey])
+  @@index([projectId, status])
 }

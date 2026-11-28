@@ -62,10 +62,10 @@ test('at least one photograph must be imported', () => {
   assert.equal(validateProject({ ...valid, photoCount: 1 }).photos, undefined)
 })
 
-test('import accepts RAW and JPEG only, case-insensitively', () => {
-  for (const ok of ['a.CR3', 'b.nef', 'c.ARW', 'd.dng', 'e.raf', 'f.jpg', 'g.JPEG', 'h.rw2'])
+test('import accepts RAW, JPEG and PNG only, case-insensitively', () => {
+  for (const ok of ['a.CR3', 'b.nef', 'c.ARW', 'd.dng', 'e.raf', 'f.jpg', 'g.JPEG', 'h.rw2', 'i.png'])
     assert.equal(isAcceptedImport(ok), true, ok)
-  for (const bad of ['a.png', 'b.heic', 'c.mp4', 'd', 'e.jpg.zip', '.cr2.txt'])
+  for (const bad of ['a.pef', 'b.heic', 'c.mp4', 'd', 'e.jpg.zip', '.cr2.txt'])
     assert.equal(isAcceptedImport(bad), false, bad)
 })
 
@@ -100,4 +100,43 @@ test('formatBytes', () => {
   assert.equal(formatBytes(1536), '1.5 KB')
   assert.equal(formatBytes(25 * 1024 ** 2), '25.0 MB')
   assert.equal(formatBytes(350 * 1024 ** 3), '350 GB')
+})
+
+// ── Phase 2: upload maths ──────────────────────────────────────────
+import { backoffDelay, ThroughputMeter, estimateSecondsRemaining, formatDuration, IMPORT_EXTENSIONS as IMPORTS } from '../app/admin/editor/lib/editor.ts'
+
+test('Phase 2 accepts the RAW list plus JPEG and PNG', () => {
+  for (const e of ['cr2', 'cr3', 'nef', 'arw', 'raf', 'dng', 'orf', 'rw2', 'jpg', 'jpeg', 'png']) assert.ok(IMPORTS.includes(e), e)
+  assert.equal(isAcceptedImport('a.PNG'), true)
+  assert.equal(isAcceptedImport('a.pef'), false)
+})
+
+test('backoff grows exponentially with jitter and is capped', () => {
+  assert.equal(backoffDelay(0, () => 1), 1000)
+  assert.equal(backoffDelay(0, () => 0), 500)
+  assert.equal(backoffDelay(3, () => 1), 8000)
+  assert.equal(backoffDelay(10, () => 1), 30000)
+  for (let a = 0; a < 6; a++) assert.ok(backoffDelay(a + 1, () => 1) >= backoffDelay(a, () => 1))
+})
+
+test('throughput is measured over a sliding window', () => {
+  const m = new ThroughputMeter(10_000)
+  m.add(0, 0)
+  assert.equal(m.rate(), null)              // not enough data yet
+  m.add(2000, 2_000_000)
+  assert.equal(m.rate(), 1_000_000)         // 2 MB in 2 s
+  m.add(20_000, 2_000_000)                  // stalled for 18 s
+  m.add(22_000, 2_000_000)
+  assert.equal(m.rate(), 0)                 // old fast samples dropped
+})
+
+test('time remaining comes from measured speed only', () => {
+  assert.equal(estimateSecondsRemaining(10_000_000, 1_000_000), 10)
+  assert.equal(estimateSecondsRemaining(10, null), null)
+  assert.equal(estimateSecondsRemaining(0, null), 0)
+  assert.equal(formatDuration(null), 'Measuring…')
+  assert.equal(formatDuration(3), 'A few seconds')
+  assert.equal(formatDuration(42), 'About 45 seconds')
+  assert.equal(formatDuration(600), 'About 10 minutes')
+  assert.equal(formatDuration(5400), 'About 1 hr 30 min')
 })

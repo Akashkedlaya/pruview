@@ -1,32 +1,24 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import PhaseNotice from './components/PhaseNotice'
-import { PROJECT_STATUS_LABELS, type EditorProject, type ProjectStatus } from './lib/editor'
-
-// Phase 1 has no projects API, so the list is always empty. Phase 2
-// replaces this with a fetch of GET /api/editor/projects returning
-// EditorProject[] — the rendering below already handles real rows.
-const projects: EditorProject[] = []
-
-const STATUS_STYLES: Record<ProjectStatus, string> = {
-  DRAFT:     'bg-gray-100 text-gray-600',
-  UPLOADING: 'bg-blue-100 text-blue-700',
-  ANALYSING: 'bg-indigo-100 text-indigo-700',
-  EDITING:   'bg-amber-100 text-amber-700',
-  READY:     'bg-green-100 text-green-700',
-  FAILED:    'bg-red-100 text-red-700',
-}
+import { editorApi } from './lib/api'
+import { PROJECT_STATUS_LABELS, PROJECT_STATUS_STYLES, formatBytes, type EditorProject } from './lib/editor'
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-function formatDateTime(iso: string) {
-  return new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
-}
-
 export default function EditorHome() {
+  const [projects, setProjects] = useState<EditorProject[] | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    editorApi<EditorProject[]>('GET', '/projects')
+      .then(setProjects)
+      .catch(err => { setError(err.message); setProjects([]) })
+  }, [])
+
   return (
     <div>
       <div className="flex items-start justify-between gap-4 mb-8">
@@ -42,7 +34,11 @@ export default function EditorHome() {
         </Link>
       </div>
 
-      {projects.length === 0 ? (
+      {error && <div role="alert" className="mb-4 px-4 py-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-700">{error}</div>}
+
+      {projects === null ? (
+        <p className="text-[var(--pv-muted)] py-16 text-center">Loading…</p>
+      ) : projects.length === 0 ? (
         <div className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl px-6 py-16 text-center">
           <div className="w-14 h-14 bg-[var(--pv-accent-tint-hover)] rounded-2xl flex items-center justify-center mx-auto mb-4 text-[var(--pv-accent)]">
             <PhotosIcon />
@@ -58,32 +54,27 @@ export default function EditorHome() {
         </div>
       ) : (
         <div className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl overflow-hidden">
-          <div className="hidden sm:grid grid-cols-[2fr_1fr_1fr_1fr_1.2fr] gap-4 px-6 py-3 border-b border-[var(--pv-border)] text-xs font-semibold text-[var(--pv-muted)] uppercase tracking-wider">
+          <div className="hidden sm:grid grid-cols-[2fr_1fr_1.3fr_1fr_1.2fr] gap-4 px-6 py-3 border-b border-[var(--pv-border)] text-xs font-semibold text-[var(--pv-muted)] uppercase tracking-wider">
             <span>Project</span><span>Created</span><span>Photos</span><span>Status</span><span>Est. delivery</span>
           </div>
           {projects.map(p => (
             <Link
               key={p.id}
               href={`/admin/editor/projects/${p.id}`}
-              className="grid grid-cols-2 sm:grid-cols-[2fr_1fr_1fr_1fr_1.2fr] gap-x-4 gap-y-1 px-6 py-4 border-b border-[var(--pv-border)] last:border-0 hover:bg-[var(--pv-accent-tint-hover)] transition-colors items-center"
+              className="grid grid-cols-2 sm:grid-cols-[2fr_1fr_1.3fr_1fr_1.2fr] gap-x-4 gap-y-1 px-6 py-4 border-b border-[var(--pv-border)] last:border-0 hover:bg-[var(--pv-accent-tint-hover)] transition-colors items-center"
             >
               <span className="font-semibold text-[var(--pv-text)] truncate col-span-2 sm:col-span-1">{p.name}</span>
               <span className="text-sm text-[var(--pv-text-secondary)]">{formatDate(p.createdAt)}</span>
-              <span className="text-sm text-[var(--pv-text-secondary)]">{p.photoCount.toLocaleString('en-IN')} photos</span>
-              <span><span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${STATUS_STYLES[p.status]}`}>{PROJECT_STATUS_LABELS[p.status]}</span></span>
-              <span className="text-sm text-[var(--pv-text-secondary)]">{p.estimatedDelivery ? formatDateTime(p.estimatedDelivery) : '—'}</span>
+              <span className="text-sm text-[var(--pv-text-secondary)]">
+                {p.uploadedCount.toLocaleString('en-IN')} / {p.photoCount.toLocaleString('en-IN')} uploaded
+                <span className="block text-xs text-[var(--pv-muted)]">{formatBytes(p.totalBytes)}{p.failedCount ? ` · ${p.failedCount} failed` : ''}</span>
+              </span>
+              <span><span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${PROJECT_STATUS_STYLES[p.status]}`}>{PROJECT_STATUS_LABELS[p.status]}</span></span>
+              <span className="text-sm text-[var(--pv-muted)]">{p.estimatedDelivery ?? 'Not available yet'}</span>
             </Link>
           ))}
         </div>
       )}
-
-      <div className="mt-6">
-        <PhaseNotice>
-          <strong className="text-[var(--pv-text)]">Preview (Phase 1).</strong> You can set up a project and check it
-          is complete, but projects aren&apos;t saved and photos aren&apos;t uploaded or edited yet. That arrives with
-          the processing backend in Phase 2.
-        </PhaseNotice>
-      </div>
     </div>
   )
 }

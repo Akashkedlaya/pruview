@@ -6,9 +6,12 @@ import { useRouter } from 'next/navigation'
 import ProgressCard from '../components/ProgressCard'
 import ReferenceCard, { type ReferenceSlot } from '../components/ReferenceCard'
 import PhotoImport, { type ImportFile } from '../components/PhotoImport'
-import PhaseNotice, { ComingSoonBadge } from '../components/PhaseNotice'
+import PhaseNotice from '../components/PhaseNotice'
+import { editorApi, ApiError } from '../lib/api'
+import { getProjectUploads } from '../lib/uploadManager'
 import {
-  MAX_PROJECT_NAME, REQUIRED_CATEGORIES, hasErrors, isPreviewable, validateProject, type LightingCategory,
+  LIGHTING_LABELS, MAX_PROJECT_NAME, REQUIRED_CATEGORIES, formatBytes, hasErrors, isPreviewable, validateProject,
+  type EditorConfig, type LightingCategory, type ProjectDetail,
 } from '../lib/editor'
 
 let slotCounter = 0
@@ -21,8 +24,14 @@ export default function NewEditorProject() {
   const [slots, setSlots] = useState<ReferenceSlot[]>(() => REQUIRED_CATEGORIES.map(c => newSlot(c, true)))
   const [photos, setPhotos] = useState<ImportFile[]>([])
   const [submitted, setSubmitted] = useState(false)
-  const [readyNotice, setReadyNotice] = useState(false)
   const [refNotice, setRefNotice] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [serverError, setServerError] = useState('')
+  const [config, setConfig] = useState<EditorConfig | null>(null)
+
+  useEffect(() => {
+    editorApi<EditorConfig>('GET', '/config').then(setConfig).catch(() => {})
+  }, [])
 
   const errorsRef = useRef<HTMLDivElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
@@ -43,7 +52,7 @@ export default function NewEditorProject() {
   const dirty = !!name.trim() || photos.length > 0 || slots.some(s => s.file || s.context.trim())
 
   function updateSlot(id: string, patch: Partial<ReferenceSlot>) {
-    setReadyNotice(false)
+    setServerError('')
     setSlots(prev => prev.map(s => {
       if (s.id !== id) return s
       if ('file' in patch && s.previewUrl) URL.revokeObjectURL(s.previewUrl)
@@ -64,17 +73,40 @@ export default function NewEditorProject() {
     })
   }
 
-  function submit() {
+  async function submit() {
     setSubmitted(true)
+    setServerError('')
     if (hasErrors(errors)) {
-      setReadyNotice(false)
       if (errors.name) nameRef.current?.focus()
       errorsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
       return
     }
-    // Phase 1 stops here: the form is complete, but creating a project and
-    // uploading/editing photos needs the Phase 2 backend.
-    setReadyNotice(true)
+    // Only slots holding an image are sent; empty optional slots are dropped.
+    const filled = slots.filter(s => s.file)
+    setCreating(true)
+    try {
+      const project = await editorApi<ProjectDetail>('POST', '/projects', {
+        name: name.trim(),
+        references: filled.map(s => ({ category: s.category, context: s.context, filename: s.file!.name, sizeBytes: s.file!.size })),
+        photos: photos.map(p => ({ filename: p.file.name, sizeBytes: p.file.size, clientFileKey: p.id })),
+      })
+      // Hand the files to the upload engine, then show live progress on the
+      // project page. References go first so the style set completes early.
+      const byKey = new Map(photos.map(p => [p.id, p.file]))
+      const uploads = getProjectUploads(project.id)
+      if (config) uploads.concurrency = config.uploadConcurrency
+      uploads.enqueue([
+        ...project.references.map(r => ({ kind: 'reference' as const, id: r.id, file: filled[r.sortOrder].file! })),
+        ...project.photos.flatMap(p => byKey.has(p.clientFileKey) ? [{ kind: 'photo' as const, id: p.id, file: byKey.get(p.clientFileKey)! }] : []),
+      ])
+      router.push(`/admin/editor/projects/${project.id}`)
+    } catch (err) {
+      const e = err as ApiError
+      const missing = (e.body?.missingCategories as LightingCategory[] | undefined)
+      setServerError(missing?.length ? `${e.message} Missing: ${missing.map(c => LIGHTING_LABELS[c]).join(', ')}.` : e.message)
+      setCreating(false)
+      errorsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
   }
 
   function cancel() {
@@ -82,7 +114,8 @@ export default function NewEditorProject() {
     router.push('/admin/editor')
   }
 
-  const delivery = photos.length === 0 ? 'Awaiting photo import' : 'Calculated once processing starts'
+  const totalBytes = photos.reduce((s, p) => s + p.file.size, 0)
+  const notConfigured = config !== null && !config.configured
 
   return (
     <div className="flex flex-col gap-5">
@@ -97,8 +130,8 @@ export default function NewEditorProject() {
       <ProgressCard
         percent={null}
         steps={{}}
-        timeRemaining={photos.length === 0 ? 'Awaiting photo import' : 'Calculated once processing starts'}
-        delivery={delivery}
+        timeRemaining={photos.length === 0 ? 'Awaiting photo import' : `${formatBytes(totalBytes)} to upload — measured once uploading starts`}
+        delivery="Unavailable until the editing engine is ready"
       />
 
       {/* B — Project name */}
@@ -108,7 +141,7 @@ export default function NewEditorProject() {
           id="project-name"
           ref={nameRef}
           value={name}
-          onChange={e => { setName(e.target.value); setReadyNotice(false) }}
+          onChange={e => { setName(e.target.value); setServerError('') }}
           maxLength={MAX_PROJECT_NAME + 20}
           placeholder="e.g. Priya & Arjun — Wedding"
           aria-invalid={!!show.name}
@@ -153,13 +186,14 @@ export default function NewEditorProject() {
         <PhotoImport
           files={photos}
           error={show.photos}
-          onAdd={added => { setPhotos(prev => [...prev, ...added]); setReadyNotice(false) }}
+          maxBytes={config?.maxPhotoBytes}
+          onAdd={added => { setPhotos(prev => [...prev, ...added]); setServerError('') }}
           onRemove={id => setPhotos(prev => prev.filter(p => p.id !== id))}
           onClear={() => setPhotos([])}
         />
         {show.photos && <p className="text-sm text-red-600 mt-2">{show.photos}</p>}
         <p className="text-xs text-[var(--pv-muted)] mt-3">
-          Photos stay on your computer for now. In Phase 2 they upload securely, and your originals are never modified.
+          Photos upload directly to private, encrypted storage. Your originals are stored exactly as they are and never modified.
         </p>
       </Section>
 
@@ -175,26 +209,29 @@ export default function NewEditorProject() {
             </ul>
           </div>
         )}
-        {readyNotice && (
+        {serverError && (
+          <div role="alert" className="px-4 py-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-700">{serverError}</div>
+        )}
+        {notConfigured && (
           <PhaseNotice>
-            <strong className="text-[var(--pv-text)]">Everything&apos;s in place.</strong> Creating the project and
-            starting AI editing needs the processing backend, which arrives in Phase 2. Nothing has been uploaded or saved.
+            <strong className="text-[var(--pv-text)]">Uploads aren&apos;t switched on yet.</strong> The private storage for
+            the AI editor hasn&apos;t been configured on the server.
           </PhaseNotice>
         )}
       </div>
 
       {/* E — Actions */}
       <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-3">
-        <span className="text-xs text-[var(--pv-muted)] sm:mr-auto flex items-center gap-2">
-          <ComingSoonBadge /> Editing starts once the processing backend is available.
+        <span className="text-xs text-[var(--pv-muted)] sm:mr-auto">
+          This uploads your photos. AI editing will start automatically once the editing engine is available.
         </span>
         <button type="button" onClick={cancel}
           className="px-5 py-2.5 border border-[var(--pv-border)] text-[var(--pv-text-secondary)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-tint-hover)] transition-all">
           Cancel
         </button>
-        <button type="button" onClick={submit}
-          className="px-5 py-2.5 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-hover)] transition-all">
-          Create Project &amp; Start Editing
+        <button type="button" onClick={submit} disabled={creating || notConfigured}
+          className="px-5 py-2.5 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed transition-all">
+          {creating ? 'Creating project…' : 'Create Project & Start Editing'}
         </button>
       </div>
     </div>
