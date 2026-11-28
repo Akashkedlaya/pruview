@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "node --no-warnings --test 'tests/**/*.test.mjs'"
   },
   "dependencies": {
     "face-api.js": "^0.22.2",

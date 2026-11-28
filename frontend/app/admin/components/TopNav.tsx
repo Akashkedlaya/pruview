@@ -10,6 +10,7 @@ export default function TopNav() {
 
   const isGalleryActive = pathname === '/admin' || pathname.startsWith('/admin/folders')
   const isCrmActive     = pathname.startsWith('/admin/crm')
+  const isEditorActive  = pathname.startsWith('/admin/editor')
 
   function logout() {
     localStorage.removeItem('pruview_token')
@@ -39,6 +40,13 @@ export default function TopNav() {
         ) : (
           <button onClick={() => router.push('/admin/crm')} className="text-white/50 hover:text-white text-sm transition-colors">
             CRM
+          </button>
+        )}
+        {isEditorActive ? (
+          <span className="text-white text-sm font-semibold">AI Photo Editor</span>
+        ) : (
+          <button onClick={() => router.push('/admin/editor')} className="text-white/50 hover:text-white text-sm transition-colors">
+            AI Photo Editor
           </button>
         )}
         {isCrmActive && <NotificationBell />}
