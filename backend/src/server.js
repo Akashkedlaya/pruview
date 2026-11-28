@@ -13,3 +13,14 @@ app.listen(process.env.PORT, () => {
 const NOTIFICATION_SWEEP_INTERVAL_MS = 15 * 60 * 1000
 setTimeout(() => generatePendingNotificationsForAllAdmins().catch(console.error), 5000)
 setInterval(() => generatePendingNotificationsForAllAdmins().catch(console.error), NOTIFICATION_SWEEP_INTERVAL_MS)
+
+// AI Photo Editor preview processing (Phase 3) — off unless explicitly
+// enabled. Jobs live in PostgreSQL, so they survive restarts.
+if (process.env.EDITOR_PROCESSING_ENABLED === 'true') {
+  const { JobRunner } = require('./lib/editor/jobs')
+  const runner = new JobRunner()
+  runner.start()
+  const shutdown = () => runner.stop().finally(() => process.exit(0))
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
+}

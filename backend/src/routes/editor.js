@@ -18,6 +18,7 @@ const storage = require('../lib/editor/storage')
 const C = require('../lib/editor/config')
 const { matchesExtension } = require('../lib/editor/fileSignature')
 const { deriveProjectStatus, missingRequiredCategories } = require('../lib/editor/status')
+const jobs = require('../lib/editor/jobs')
 
 const router = express.Router()
 // Registering a few thousand photos in one request needs more than the
@@ -188,10 +189,14 @@ async function loadReference(req, project) {
 const photoJson = p => ({
   id: p.id, originalFilename: p.originalFilename, clientFileKey: p.clientFileKey, sizeBytes: p.sizeBytes,
   extension: p.extension, status: p.status, error: p.error, detectedFormat: p.detectedFormat, uploadedAt: p.uploadedAt,
+  // Phase 3 (processing status is separate from upload status)
+  processingStatus: p.processingStatus, processingError: p.processingError,
+  previewWidth: p.previewWidth, previewHeight: p.previewHeight,
 })
 const referenceJson = r => ({
   id: r.id, category: r.category, context: r.context, originalFilename: r.originalFilename, sizeBytes: r.sizeBytes,
   status: r.status, error: r.error, detectedFormat: r.detectedFormat, sortOrder: r.sortOrder, uploadedAt: r.uploadedAt,
+  validationStatus: r.validationStatus, validationError: r.validationError, imageWidth: r.imageWidth, imageHeight: r.imageHeight,
 })
 
 async function projectDetail(projectId) {
@@ -211,7 +216,12 @@ async function projectDetail(projectId) {
       remainingCount: s.total - s.UPLOADED, totalBytes: s.totalBytes, uploadedBytes: s.uploadedBytes,
       missingReferenceCategories: missingRequiredCategories(references),
     },
+    processing: await jobs.processingSummary(projectId),
   }
+}
+
+function requireProcessing() {
+  if (!C.load().processingEnabled) throw new HttpError(409, 'Preview generation is not switched on yet.')
 }
 
 // Reads the object back from S3 and only then marks the row UPLOADED.
@@ -237,6 +247,7 @@ router.get('/config', (req, res) => {
     maxPhotosPerProject: c.maxPhotosPerProject, maxReferences: c.maxReferences,
     photoExtensions: C.PHOTO_EXTENSIONS, referenceExtensions: C.REFERENCE_EXTENSIONS,
     requiredCategories: C.REQUIRED_CATEGORIES,
+    processingEnabled: c.processingEnabled,
   })
 })
 
@@ -561,6 +572,81 @@ router.get('/projects/:projectId/references/:refId/preview-url', h(async (req, r
   const ref = await loadReference(req, project)
   if (ref.status !== 'UPLOADED') throw new HttpError(409, 'This reference has not finished uploading.')
   res.json({ url: await storage.presignGet(ref.s3Key, ref.originalFilename), expiresIn: C.load().previewTtlSeconds })
+}))
+
+// ── Phase 3: preview processing ─────────────────────────────────────
+
+// POST .../previews — "Generate Previews": queue every uploaded photo not yet
+// processed (and validate references). Idempotent; jobs continue on the
+// server whether or not the browser stays open.
+router.post('/projects/:projectId/previews', h(async (req, res) => {
+  requireProcessing()
+  const project = await loadProject(req)
+  const queued = await jobs.enqueueProject(project.id)
+  res.status(202).json({ queued, processing: await jobs.processingSummary(project.id) })
+}))
+
+// POST .../previews/retry-failed — re-queue every failed photo.
+router.post('/projects/:projectId/previews/retry-failed', h(async (req, res) => {
+  requireProcessing()
+  const project = await loadProject(req)
+  const retried = await jobs.retryFailedPhotos(project.id)
+  res.json({ retried, processing: await jobs.processingSummary(project.id) })
+}))
+
+// POST .../photos/:photoId/previews/retry — re-queue one failed photo.
+router.post('/projects/:projectId/photos/:photoId/previews/retry', h(async (req, res) => {
+  requireProcessing()
+  const project = await loadProject(req)
+  const photo = await loadPhoto(req, project)
+  if (photo.processingStatus !== 'PROCESSING_FAILED') throw new HttpError(409, 'Only failed photos can be retried.')
+  await jobs.retryFailedPhotos(project.id, photo.id)
+  res.json({ processing: await jobs.processingSummary(project.id) })
+}))
+
+// GET .../processing — compact status for polling.
+router.get('/projects/:projectId/processing', h(async (req, res) => {
+  const project = await loadProject(req)
+  const photos = await prisma.projectPhoto.findMany({
+    where: { projectId: project.id, status: 'UPLOADED' }, orderBy: { id: 'asc' },
+    select: { id: true, processingStatus: true, processingError: true, previewWidth: true, previewHeight: true },
+  })
+  const references = await prisma.referenceImage.findMany({
+    where: { projectId: project.id }, select: { id: true, validationStatus: true, validationError: true, imageWidth: true, imageHeight: true },
+  })
+  res.json({ processingEnabled: C.load().processingEnabled, summary: await jobs.processingSummary(project.id), photos, references })
+}))
+
+// POST .../previews/urls — { photoIds: [...] } (max 100) → short-lived signed
+// GET URLs for previews of this project only.
+router.post('/projects/:projectId/previews/urls', h(async (req, res) => {
+  const project = await loadProject(req)
+  const ids = req.body?.photoIds
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || !ids.every(n => Number.isInteger(n) && n > 0)) {
+    throw new HttpError(400, 'photoIds must be 1–100 photo ids.')
+  }
+  const photos = await prisma.projectPhoto.findMany({
+    where: { projectId: project.id, id: { in: ids }, processingStatus: 'PREVIEW_READY', previewKey: { not: null } },
+    select: { id: true, previewKey: true, originalFilename: true },
+  })
+  const urls = await Promise.all(photos.map(async p => ({
+    photoId: p.id, url: await storage.presignGet(p.previewKey, p.originalFilename.replace(/\.[^.]+$/, '') + '-preview.jpg'),
+  })))
+  res.json({ urls, expiresIn: C.load().previewTtlSeconds })
+}))
+
+// GET .../photos/:photoId — full detail incl. camera metadata and timings.
+router.get('/projects/:projectId/photos/:photoId', h(async (req, res) => {
+  const project = await loadProject(req)
+  const photo = await loadPhoto(req, project)
+  const job = await prisma.processingJob.findFirst({ where: { photoId: photo.id, kind: 'PHOTO_PREVIEW' }, select: { attempts: true, metrics: true, lastErrorCode: true } })
+  res.json({
+    ...photoJson(photo),
+    metadata: photo.photoMetadata || null,
+    previewSizeBytes: photo.previewSizeBytes, processingDurationMs: photo.processingDurationMs,
+    processingAttempts: photo.processingAttempts, processedAt: photo.processedAt,
+    lastErrorCode: job?.lastErrorCode || null, metrics: job?.metrics || null,
+  })
 }))
 
 module.exports = router

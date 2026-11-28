@@ -184,6 +184,58 @@ export type ServerPhoto = {
   error: string | null
   detectedFormat: string | null
   uploadedAt: string | null
+  processingStatus: ProcessingStatus
+  processingError: string | null
+  previewWidth: number | null
+  previewHeight: number | null
+}
+
+// Phase 3 — preview processing (separate from upload status).
+export type ProcessingStatus = 'PENDING' | 'QUEUED' | 'PROCESSING' | 'PREVIEW_READY' | 'PROCESSING_FAILED'
+
+export type ProcessingSummary = {
+  uploaded: number
+  submitted: number
+  pending: number
+  queued: number
+  processing: number
+  ready: number
+  failed: number
+  percent: number
+  photosPerMinute: number | null
+  etaSeconds: number | null      // null until enough real throughput is measured
+}
+
+export type ProcessingState = {
+  processingEnabled: boolean
+  summary: ProcessingSummary
+  photos: { id: number; processingStatus: ProcessingStatus; processingError: string | null; previewWidth: number | null; previewHeight: number | null }[]
+  references: { id: number; validationStatus: string; validationError: string | null; imageWidth: number | null; imageHeight: number | null }[]
+}
+
+export type PhotoMetadata = {
+  camera?: string
+  cameraMake?: string
+  cameraModel?: string
+  lens?: string
+  iso?: number
+  apertureText?: string
+  shutterText?: string
+  focalLengthMm?: number
+  capturedAt?: string
+  width?: number
+  height?: number
+  orientation?: number
+  fileSizeBytes?: number
+}
+
+export type PhotoDetail = ServerPhoto & {
+  metadata: PhotoMetadata | null
+  previewSizeBytes: number | null
+  processingDurationMs: number | null
+  processingAttempts: number
+  processedAt: string | null
+  lastErrorCode: string | null
 }
 
 export type ServerReference = {
@@ -195,6 +247,10 @@ export type ServerReference = {
   status: 'PENDING' | 'UPLOADED' | 'FAILED'
   error: string | null
   sortOrder: number
+  validationStatus?: 'PENDING' | 'QUEUED' | 'PROCESSING' | 'VALID' | 'INVALID'
+  validationError?: string | null
+  imageWidth?: number | null
+  imageHeight?: number | null
 }
 
 // GET /api/editor/projects/:id
@@ -214,6 +270,7 @@ export type ProjectDetail = {
     uploadedBytes: number
     missingReferenceCategories: LightingCategory[]
   }
+  processing: ProcessingSummary
 }
 
 export type EditorConfig = {
@@ -223,6 +280,16 @@ export type EditorConfig = {
   maxReferenceBytes: number
   maxPhotosPerProject: number
   maxReferences: number
+  processingEnabled: boolean
+}
+
+// "2025:05:05 17:15:08" (camera local time) → "5 May 2025, 5:15 pm"
+export function formatCaptureTime(value?: string): string | null {
+  if (!value) return null
+  const m = value.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2})/)
+  if (!m) return value
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]))
+  return d.toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
 // ── Upload maths (pure, unit tested) ────────────────────────────────

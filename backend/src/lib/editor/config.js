@@ -36,6 +36,15 @@ function load() {
 
     // Told to the browser; it uploads this many files at once.
     uploadConcurrency: int('EDITOR_UPLOAD_CONCURRENCY', 4, { min: 1, max: 8 }),
+
+    // Phase 3 — preview processing (feature-flagged, off by default).
+    processingEnabled: process.env.EDITOR_PROCESSING_ENABLED === 'true',
+    processorUrl: (process.env.EDITOR_PROCESSOR_URL || 'http://processor:8000').replace(/\/$/, ''),
+    processorSecret: process.env.EDITOR_PROCESSOR_SECRET || '',
+    processingConcurrency: int('EDITOR_PROCESSING_CONCURRENCY', 1, { min: 1, max: 8 }),
+    processingMaxAttempts: int('EDITOR_PROCESSING_MAX_ATTEMPTS', 3, { min: 1, max: 10 }),
+    processingJobTimeoutSeconds: int('EDITOR_PROCESSING_JOB_TIMEOUT_SECONDS', 180, { min: 10, max: 1800 }),
+    processingPollMs: int('EDITOR_PROCESSING_POLL_MS', 2000, { min: 200, max: 60000 }),
   }
 }
 

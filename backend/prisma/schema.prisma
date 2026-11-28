@@ -253,6 +253,7 @@ model EditingProject {
   updatedAt   DateTime         @updatedAt
   references  ReferenceImage[]
   photos      ProjectPhoto[]
+  jobs        ProcessingJob[]
 
   @@index([adminId, createdAt])
 }
@@ -272,6 +273,14 @@ model ReferenceImage {
   sortOrder        Int            @default(0)
   uploadedAt       DateTime?
   createdAt        DateTime       @default(now())
+  // Phase 3 preparation (separate from upload status):
+  validationStatus String         @default("PENDING") // PENDING | QUEUED | PROCESSING | VALID | INVALID
+  validationError  String?
+  imageWidth       Int?
+  imageHeight      Int?
+  imageMetadata    Json?
+  validatedAt      DateTime?
+  jobs             ProcessingJob[]
 
   @@index([projectId])
 }
@@ -295,7 +304,53 @@ model ProjectPhoto {
   uploadedAt        DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
+  // Phase 3 preview processing (separate from upload `status`):
+  processingStatus     String    @default("PENDING") // PENDING | QUEUED | PROCESSING | PREVIEW_READY | PROCESSING_FAILED
+  processingError      String?
+  processingAttempts   Int       @default(0)
+  processingDurationMs Int?
+  processedAt          DateTime?
+  previewKey           String?   @unique  // {adminId}/{projectId}/previews/{photoId}-{job}-{attempt}.jpg
+  previewWidth         Int?
+  previewHeight        Int?
+  previewSizeBytes     Int?
+  photoMetadata        Json?     // camera, lens, ISO, aperture, shutter, focal length, capture time, dimensions, orientation (no GPS)
+  jobs                 ProcessingJob[]
 
   @@unique([projectId, clientFileKey])
+  @@index([projectId, status])
+  @@index([projectId, processingStatus])
+}
+
+// Persistent processing queue (PostgreSQL; no Redis). One row per
+// (kind, photo) or (kind, reference) — re-generating never duplicates work.
+// Workers claim rows with FOR UPDATE SKIP LOCKED and hold a time-limited
+// lease; a crashed worker's job is reclaimed when its lease expires.
+model ProcessingJob {
+  id             String          @id @default(uuid())
+  projectId      Int
+  project        EditingProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind           String          // PHOTO_PREVIEW | REFERENCE_VALIDATE
+  photoId        Int?
+  photo          ProjectPhoto?   @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  referenceId    Int?
+  reference      ReferenceImage? @relation(fields: [referenceId], references: [id], onDelete: Cascade)
+  status         String          @default("QUEUED") // QUEUED | RUNNING | SUCCEEDED | FAILED
+  attempts       Int             @default(0)
+  maxAttempts    Int             @default(3)
+  runAfter       DateTime        @default(now())
+  leaseExpiresAt DateTime?
+  workerId       String?
+  lastError      String?
+  lastErrorCode  String?
+  metrics        Json?           // download/decode/encode/upload ms, peak memory, CPU
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([kind, photoId])
+  @@unique([kind, referenceId])
+  @@index([status, runAfter])
   @@index([projectId, status])
 }

@@ -191,3 +191,135 @@ does not touch the Gallery bucket. It sets up:
   later phase.
 - **Studio quota is not atomic.** It is checked when files are registered, so
   two simultaneous requests could slightly overshoot it.
+
+---
+
+# Phase 3 — RAW preview processing
+
+**Status:** implemented and tested locally. It is **not active in production.**
+It is behind two switches: the processor isn't started by the default deploy,
+and `EDITOR_PROCESSING_ENABLED` defaults to off.
+
+## Architecture
+
+```
+Browser ── POST /api/editor/projects/:id/previews ──▶ Node backend (auth, ownership)
+                                                        │ inserts ProcessingJob rows (PostgreSQL)
+                                                        ▼
+                                       JobRunner (in the backend process)
+                                       claims jobs: FOR UPDATE SKIP LOCKED + lease
+                                                        │ HMAC-signed HTTP (internal network)
+                                                        ▼
+                                       processor (Python, docker-compose.processing.yml)
+                                       S3 GET original → ExifTool + LibRaw → JPEG → S3 PUT previews/
+                                                        │ {preview, metadata, metrics}
+                                                        ▼
+                         Node writes the result (fenced: same worker + attempt) → ProjectPhoto
+Browser polls GET …/processing every 3 s while jobs are active; thumbnails use signed GET URLs.
+```
+
+- **Persistent jobs:**
+  - Each job has a UUID. There is one row per `(kind, photo)` or
+    `(kind, reference)`, and unique constraints make Generate Previews idempotent.
+  - Jobs run independently of the browser. If the backend restarts, a job's
+    lease expires and it is reclaimed.
+  - Retryable errors back off exponentially (15 s, 60 s, 4 min) up to
+    `EDITOR_PROCESSING_MAX_ATTEMPTS`. Corrupt or unsupported files fail
+    immediately and can be retried manually.
+- **Status fields:** upload status (`status`) and processing status
+  (`processingStatus`) are separate columns. Processing statuses are `PENDING`,
+  `QUEUED`, `PROCESSING`, `PREVIEW_READY` and `PROCESSING_FAILED`. References
+  get a `validationStatus`: `PENDING`, `QUEUED`, `PROCESSING`, `VALID` or `INVALID`.
+- **Previews:** stored at `{studio}/{project}/previews/{photoId}-{job}-{attempt}.jpg`.
+  Every attempt gets a unique key, and originals are never written.
+- **Time remaining:** only shown once at least 3 photos have finished over at
+  least 10 s in the last 10 minutes. Until then it reads "Measuring…".
+  Editing delivery stays "unavailable".
+
+## New API endpoints (`/api/editor`, studio-scoped)
+
+| Method & path | Purpose |
+|---|---|
+| `POST /projects/:id/previews` | Generate Previews: queue unprocessed uploaded photos and validate references. Returns 202. Returns 409 when the feature is off |
+| `POST /projects/:id/previews/retry-failed` | Re-queue every failed photo |
+| `POST /projects/:id/photos/:photoId/previews/retry` | Re-queue one failed photo (409 if it hasn't failed) |
+| `GET /projects/:id/processing` | Summary (counts, %, measured photos/min, ETA or null) plus compact per-photo and per-reference status |
+| `POST /projects/:id/previews/urls` | `{photoIds}` (max 100): signed 5-minute GET URLs for this project's ready previews |
+| `GET /projects/:id/photos/:photoId` | Detail: camera metadata, preview size, timings, attempts |
+
+`GET /config` now includes `processingEnabled`. Project detail includes
+`processing`, and each photo includes its `processingStatus`.
+
+## Database (additive)
+
+Migration `prisma/sql/20261129_add_ai_editor_processing.sql`, applied by the
+same runner: `node prisma/apply-ai-editor-migration.js`.
+
+- **`ProjectPhoto`:** `processingStatus`, `processingError`,
+  `processingAttempts`, `processingDurationMs`, `processedAt`, `previewKey`
+  (unique), `previewWidth`, `previewHeight`, `previewSizeBytes`, `photoMetadata` (JSONB, no GPS).
+- **`ReferenceImage`:** `validationStatus`, `validationError`, `imageWidth`,
+  `imageHeight`, `imageMetadata`, `validatedAt`.
+- **New `ProcessingJob` table:** UUID id, kind, photo/reference, status,
+  attempts, maxAttempts, runAfter, leaseExpiresAt, workerId, lastError,
+  lastErrorCode, metrics (JSONB), and timestamps.
+  - Unique on `(kind, photoId)` and `(kind, referenceId)`.
+  - Indexed on `(status, runAfter)` and `(projectId, status)`.
+
+## Environment variables
+
+**Backend (`backend/.env`):**
+
+| Name | Default |
+|---|---|
+| `EDITOR_PROCESSING_ENABLED` | `false` |
+| `EDITOR_PROCESSOR_URL` | `http://processor:8000` |
+| `EDITOR_PROCESSOR_SECRET` | — |
+| `EDITOR_PROCESSING_CONCURRENCY` | 1 |
+| `EDITOR_PROCESSING_MAX_ATTEMPTS` | 3 |
+| `EDITOR_PROCESSING_JOB_TIMEOUT_SECONDS` | 180 |
+| `EDITOR_PROCESSING_POLL_MS` | 2000 |
+
+**Processor (`processor/.env`, see `processor/.env.example`):**
+- Required: `PROCESSOR_SHARED_SECRET`, `PROCESSOR_S3_BUCKET`,
+  `PROCESSOR_S3_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the
+  processor IAM user).
+- Optional: `PREVIEW_MAX_EDGE`, `PREVIEW_JPEG_QUALITY`, `PREVIEW_HALF_SIZE`,
+  `PROCESSOR_CONCURRENCY`, `PROCESSOR_JOB_TIMEOUT_SECONDS`,
+  `PROCESSOR_MAX_FILE_BYTES`, `PROCESSOR_MAX_PIXELS`, `PROCESSOR_MAX_TMP_BYTES`.
+- Compose resource limits: `PROCESSOR_MEM_LIMIT` (900m), `PROCESSOR_CPUS` (1.0).
+
+## AWS
+
+- `infra/ai-processor-iam-setup.sh` creates the user `pruview-ai-processor`
+  with `s3:GetObject` on `*/*/originals/*` and `*/*/references/*`, and
+  `s3:PutObject` on `*/*/previews/*`. Nothing else: no delete, no list, no
+  write to originals.
+- Verified with IAM Access Analyzer (no findings) and `simulate-custom-policy`.
+- No new buckets are needed. The Phase 2 editor user can already sign GETs for previews.
+
+## Deploy (only after approval)
+
+1. **IAM user:** run `BUCKET=pruview-ai-editor-818321365246 ./infra/ai-processor-iam-setup.sh`.
+2. **Processor settings:** on the server, create `processor/.env` from
+   `.env.example`, with a new secret from `openssl rand -hex 32` and the
+   processor key.
+3. **Backend settings:** add `EDITOR_PROCESSOR_SECRET` (the same value) and
+   `EDITOR_PROCESSING_ENABLED=true` to `backend/.env`.
+4. **Migration:** `docker exec pruview-backend node prisma/apply-ai-editor-migration.js`
+   (additive).
+5. **Start the processor:**
+   `docker compose -f docker-compose.yml -f docker-compose.processing.yml up -d --build processor`
+6. **Restart the backend:** `docker compose up -d --force-recreate backend`
+
+**Rollback:**
+- Set `EDITOR_PROCESSING_ENABLED=false`, recreate the backend, then run
+  `docker compose -f docker-compose.yml -f docker-compose.processing.yml stop processor`.
+- Queued jobs simply wait. The new columns and table are additive and can stay;
+  Gallery and CRM are unaffected.
+
+**Capacity warning:** production is a `t3.micro` (2 burstable vCPU, 1 GiB
+RAM), shared with Next.js and Node. A RAW job peaks at 145–460 MB (measured).
+Running the processor there risks memory pressure on Gallery and CRM. Use a
+larger instance (≥ 2–4 GiB) or a separate worker host. Either is paid
+infrastructure and needs approval.

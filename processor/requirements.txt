@@ -1,0 +1,7 @@
+# Runtime dependencies (pinned). rawpy bundles LibRaw.
+fastapi==0.115.6
+uvicorn==0.32.1
+boto3==1.35.90
+rawpy==0.24.0
+numpy==2.2.1
+pillow==11.0.0

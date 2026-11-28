@@ -1,0 +1,13 @@
+# Test image: the production image plus pytest/moto. Run with the RAW
+# fixtures mounted at /fixtures (see processor/README.md).
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+RUN apt-get update && apt-get install -y --no-install-recommends libimage-exiftool-perl && rm -rf /var/lib/apt/lists/*
+WORKDIR /srv
+COPY requirements.txt requirements-dev.txt ./
+RUN pip install -r requirements-dev.txt
+RUN useradd --system --uid 10001 --home /srv processor && mkdir -p /work && chown processor /work
+COPY app ./app
+COPY tests ./tests
+USER processor
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore::DeprecationWarning", "tests"]

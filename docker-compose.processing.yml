@@ -1,0 +1,43 @@
+# AI Photo Editor — preview processing service (Phase 3). OPTIONAL.
+#
+# The normal deploy (`docker compose up --build -d`) only reads
+# docker-compose.yml, so this service is never started by it. Start/stop it
+# independently of Gallery and CRM:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.processing.yml up -d --build processor
+#   docker compose -f docker-compose.yml -f docker-compose.processing.yml stop processor
+#
+# The backend only sends it work when EDITOR_PROCESSING_ENABLED=true.
+services:
+  processor:
+    build:
+      context: ./processor
+      dockerfile: Dockerfile
+    container_name: pruview-processor
+    restart: unless-stopped
+    env_file:
+      - ./processor/.env
+    # Internal network only: reachable as http://processor:8000 from the
+    # backend container; no port is published on the host.
+    expose:
+      - "8000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777          # forkserver socket only
+    volumes:
+      - processor-work:/work             # per-job temp files (always cleaned up)
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    # Keep headroom for Gallery/CRM on small hosts. A RAW job peaks at
+    # ~150–460 MB (measured); one job at a time by default.
+    mem_limit: ${PROCESSOR_MEM_LIMIT:-900m}
+    memswap_limit: ${PROCESSOR_MEM_LIMIT:-900m}
+    cpus: ${PROCESSOR_CPUS:-1.0}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  processor-work:
