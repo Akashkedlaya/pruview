@@ -5,6 +5,7 @@ import Link from 'next/link'
 import ProgressCard from '../../components/ProgressCard'
 import PhaseNotice, { ComingSoonBadge } from '../../components/PhaseNotice'
 import PreviewsSection from '../../components/PreviewsSection'
+import RenderSummaryLine from '../../components/RenderSummaryLine'
 import { editorApi, ApiError } from '../../lib/api'
 import { useProjectUploads } from '../../lib/useProjectUploads'
 import type { TaskSnapshot } from '../../lib/uploadManager'
@@ -235,7 +236,11 @@ export default function EditorProjectPage({ params }: { params: Promise<{ projec
       </section>
 
       {project.summary.uploadedCount > 0 && (
-        <PreviewsSection projectId={project.id} photos={project.photos} processingEnabled={!!config?.processingEnabled} />
+        <PreviewsSection projectId={project.id} photos={project.photos} processingEnabled={!!config?.processingEnabled}
+          editing={{ enabled: !!config?.editingEnabled, devTools: !!config?.editingDevTools, fullRender: !!config?.fullRenderEnabled }} />
+      )}
+      {config?.fullRenderEnabled && project.summary.uploadedCount > 0 && (
+        <RenderSummaryLine projectId={project.id} />
       )}
 
       <section className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-3">

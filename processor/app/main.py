@@ -98,11 +98,14 @@ async def _authenticated_json(request: Request) -> dict | JSONResponse:
         return _error(400, errors.INVALID_REQUEST, "Body must be a JSON object.")
 
 
-async def _run(kind: str, payload: dict, job_id: str):
+async def _run(kind: str, payload: dict, job_id: str, slots: asyncio.Semaphore | None = None):
+    """Runs a job holding one slot of `slots` (default: the preview/edit pool).
+    Full renders pass their own pool, so they never occupy a preview slot."""
     s = settings()
+    pool = slots or _slots
     try:
         # Wait for a free slot, but not forever: the backend retries later.
-        await asyncio.wait_for(_slots.acquire(), timeout=30)
+        await asyncio.wait_for(pool.acquire(), timeout=30)
     except asyncio.TimeoutError:
         return _error(503, "BUSY", "All processing slots are busy.", retryable=True)
     _stats["inFlight"] += 1
@@ -120,7 +123,7 @@ async def _run(kind: str, payload: dict, job_id: str):
         return _error(status, err.code, err.message, err.retryable)
     finally:
         _stats["inFlight"] -= 1
-        _slots.release()
+        pool.release()
 
 
 @app.post("/v1/jobs/photo-preview")
@@ -133,6 +136,76 @@ async def photo_preview(request: Request):
             and isinstance(src, str) and isinstance(dst, str)):
         return _error(400, errors.INVALID_REQUEST, "jobId, sourceKey, previewKey and extension are required.")
     return await _run("photo", {"job_id": job_id, "source_key": src, "preview_key": dst, "extension": ext}, job_id)
+
+
+@app.post("/v1/jobs/photo-edit")
+async def photo_edit(request: Request):
+    """Render an edited preview: {jobId, sourceKey, outputKey, extension, recipe}."""
+    from pydantic import ValidationError
+    from .editing.recipe import Recipe
+
+    data = await _authenticated_json(request)
+    if isinstance(data, JSONResponse):
+        return data
+    job_id, src, dst, ext, recipe = (data.get(k) for k in ("jobId", "sourceKey", "outputKey", "extension", "recipe"))
+    if not (isinstance(job_id, str) and JOB_ID.match(job_id) and isinstance(ext, str) and EXT.match(ext)
+            and isinstance(src, str) and isinstance(dst, str) and isinstance(recipe, dict)):
+        return _error(400, errors.INVALID_REQUEST, "jobId, sourceKey, outputKey, extension and recipe are required.")
+    try:
+        normalised = Recipe.model_validate(recipe).model_dump(mode="json")
+    except ValidationError as err:
+        detail = "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'recipe'}: {e['msg']}" for e in err.errors()[:5])
+        return _error(400, "INVALID_RECIPE", f"Invalid recipe — {detail}")
+    return await _run("edit", {"job_id": job_id, "source_key": src, "output_key": dst, "extension": ext, "recipe": normalised}, job_id)
+
+
+_full_slots = asyncio.Semaphore(_settings.full_concurrency)
+
+
+def _memory_headroom_bytes() -> int | None:
+    """Free memory under this container's cgroup limit (None if unlimited/unknown)."""
+    try:
+        with open("/sys/fs/cgroup/memory.max") as fh:
+            raw = fh.read().strip()
+        if raw == "max":
+            return None
+        with open("/sys/fs/cgroup/memory.current") as fh:
+            return int(raw) - int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+@app.post("/v1/jobs/photo-render")
+async def photo_render(request: Request):
+    """Full-resolution render: {jobId, sourceKey, outputKey, extension, recipe, jpegQuality?, pixels?}.
+    Runs in its own concurrency slot (default 1) so it never takes the
+    preview/edit slots, and is admitted only if the estimated memory fits."""
+    from pydantic import ValidationError
+    from .editing.recipe import Recipe
+
+    data = await _authenticated_json(request)
+    if isinstance(data, JSONResponse):
+        return data
+    job_id, src, dst, ext, recipe = (data.get(k) for k in ("jobId", "sourceKey", "outputKey", "extension", "recipe"))
+    quality, pixels = data.get("jpegQuality", 95), data.get("pixels")
+    if not (isinstance(job_id, str) and JOB_ID.match(job_id) and isinstance(ext, str) and EXT.match(ext)
+            and isinstance(src, str) and isinstance(dst, str) and isinstance(recipe, dict)
+            and isinstance(quality, int) and 70 <= quality <= 100 and (pixels is None or isinstance(pixels, int))):
+        return _error(400, errors.INVALID_REQUEST, "jobId, sourceKey, outputKey, extension, recipe and jpegQuality (70–100) are required.")
+    try:
+        normalised = Recipe.model_validate(recipe).model_dump(mode="json")
+    except ValidationError as err:
+        detail = "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'recipe'}: {e['msg']}" for e in err.errors()[:5])
+        return _error(400, "INVALID_RECIPE", f"Invalid recipe — {detail}")
+    s = settings()
+    if pixels and pixels > s.full_max_pixels:
+        return _error(422, errors.IMAGE_TOO_LARGE, f"Image is {pixels / 1e6:.0f} MP; full-resolution renders are limited to {s.full_max_pixels / 1e6:.0f} MP.")
+    headroom = _memory_headroom_bytes()
+    need = s.full_base_mb * 1048576 + (pixels or 24_000_000) * s.full_bytes_per_pixel
+    if headroom is not None and need > headroom:
+        return _error(503, "BUSY", f"Not enough free memory right now ({headroom // 1048576} MB free, ~{need // 1048576} MB needed).", retryable=True)
+    return await _run("full", {"job_id": job_id, "source_key": src, "output_key": dst, "extension": ext,
+                               "recipe": normalised, "jpeg_quality": quality}, job_id, slots=_full_slots)
 
 
 @app.post("/v1/jobs/reference-validate")

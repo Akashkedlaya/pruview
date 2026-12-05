@@ -12,7 +12,7 @@ from fractions import Fraction
 
 # Text tags use ExifTool's readable output; numeric tags use the "#" suffix
 # for raw numbers (a global -n would turn lens names into ID codes).
-TEXT_TAGS = ["Make", "Model", "LensModel", "LensID", "LensType", "Lens", "DateTimeOriginal", "CreateDate", "OffsetTimeOriginal"]
+TEXT_TAGS = ["Make", "Model", "LensModel", "LensID", "LensType", "Lens", "DateTimeOriginal", "CreateDate", "OffsetTimeOriginal", "Copyright", "Artist"]
 NUMERIC_TAGS = ["ISO", "FNumber", "ExposureTime", "FocalLength", "ImageWidth", "ImageHeight", "Orientation"]
 TAGS = TEXT_TAGS + NUMERIC_TAGS
 _PLACEHOLDER_LENS = re.compile(r"^(unknown.*|n/?a|none|not selected|-+|[\d\s.]+)$", re.IGNORECASE)
@@ -77,6 +77,8 @@ def normalise(raw: dict) -> dict:
         "capturedAt": captured,                         # camera local time, "YYYY:MM:DD HH:MM:SS"
         "capturedOffset": _clean(raw.get("OffsetTimeOriginal")),
         "orientation": int(_num(raw.get("Orientation")) or 0) or None,
+        "copyright": _clean(raw.get("Copyright")),
+        "artist": _clean(raw.get("Artist")),
     }
     return {k: v for k, v in out.items() if v is not None}
 

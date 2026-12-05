@@ -12,7 +12,7 @@ function sign(secret, timestamp, body) {
   return crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')
 }
 
-async function call(path, payload) {
+async function call(path, payload, timeoutSeconds) {
   const cfg = load()
   if (!cfg.processorSecret) throw new ProcessorError('NOT_CONFIGURED', 'Processor secret is not configured.', false)
   const body = JSON.stringify(payload)
@@ -24,7 +24,7 @@ async function call(path, payload) {
       headers: { 'Content-Type': 'application/json', 'X-Pruview-Timestamp': ts, 'X-Pruview-Signature': sign(cfg.processorSecret, ts, body) },
       body,
       // A little longer than the processor's own per-job timeout.
-      signal: AbortSignal.timeout((cfg.processingJobTimeoutSeconds + 45) * 1000),
+      signal: AbortSignal.timeout(((timeoutSeconds ?? cfg.processingJobTimeoutSeconds) + 45) * 1000),
     })
   } catch (err) {
     throw new ProcessorError('PROCESSOR_UNAVAILABLE', `Processing service unreachable (${err?.name || 'error'}).`, true)
@@ -39,6 +39,8 @@ async function call(path, payload) {
 
 const processPhoto = p => call('/v1/jobs/photo-preview', p)
 const validateReference = p => call('/v1/jobs/reference-validate', p)
+const editPhoto = p => call('/v1/jobs/photo-edit', p)
+const renderFull = p => call('/v1/jobs/photo-render', p, load().fullRenderTimeoutSeconds)
 
 async function readiness() {
   const cfg = load()
@@ -50,4 +52,4 @@ async function readiness() {
   }
 }
 
-module.exports = { processPhoto, validateReference, readiness, ProcessorError, sign }
+module.exports = { processPhoto, validateReference, editPhoto, renderFull, readiness, ProcessorError, sign }

@@ -45,6 +45,21 @@ function load() {
     processingMaxAttempts: int('EDITOR_PROCESSING_MAX_ATTEMPTS', 3, { min: 1, max: 10 }),
     processingJobTimeoutSeconds: int('EDITOR_PROCESSING_JOB_TIMEOUT_SECONDS', 180, { min: 10, max: 1800 }),
     processingPollMs: int('EDITOR_PROCESSING_POLL_MS', 2000, { min: 200, max: 60000 }),
+
+    // Phase 4 — editing engine (feature-flagged, off by default; needs processing too).
+    editingEnabled: process.env.EDITOR_EDITING_ENABLED === 'true',
+    // Developer/staging tool for submitting raw recipe JSON from the UI.
+    editingDevTools: process.env.EDITOR_EDITING_DEV_TOOLS === 'true',
+    // Edited previews kept per photo (the current version is always kept).
+    editPreviewRetention: int('EDITOR_EDIT_PREVIEW_RETENTION', 5, { min: 1, max: 100 }),
+
+    // Phase 5 — full-resolution rendering (feature-flagged; needs editing too).
+    fullRenderEnabled: process.env.EDITOR_FULL_RENDER_ENABLED === 'true',
+    // Full renders run in their own lane, separate from previews/edits.
+    fullRenderConcurrency: int('EDITOR_FULL_RENDER_CONCURRENCY', 1, { min: 1, max: 4 }),
+    fullRenderTimeoutSeconds: int('EDITOR_FULL_RENDER_TIMEOUT_SECONDS', 900, { min: 60, max: 3600 }),
+    fullRenderJpegQuality: int('EDITOR_FULL_RENDER_JPEG_QUALITY', 95, { min: 70, max: 100 }),
+    fullRenderMaxBatch: int('EDITOR_FULL_RENDER_MAX_BATCH', 20, { min: 1, max: 200 }),
   }
 }
 

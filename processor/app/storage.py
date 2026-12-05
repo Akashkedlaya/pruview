@@ -16,6 +16,9 @@ from .config import Settings
 
 SOURCE_KEY = re.compile(r"^(\d+)/(\d+)/(originals|references)/[A-Za-z0-9-]+\.[A-Za-z0-9]{2,5}$")
 PREVIEW_KEY = re.compile(r"^(\d+)/(\d+)/previews/[A-Za-z0-9._-]+\.jpg$")
+EDITED_KEY = re.compile(r"^(\d+)/(\d+)/edited-previews/(\d+)/v(\d+)\.jpg$")
+FULL_KEY = re.compile(r"^(\d+)/(\d+)/edited/(\d+)/v(\d+)/[0-9a-f-]{36}\.jpg$")
+ORIGINAL_KEY = re.compile(r"^(\d+)/(\d+)/originals/[A-Za-z0-9-]+\.[A-Za-z0-9]{2,5}$")
 
 
 def validate_keys(source_key: str, preview_key: str | None) -> None:
@@ -29,6 +32,50 @@ def validate_keys(source_key: str, preview_key: str | None) -> None:
         raise errors.ProcessingError(errors.INVALID_REQUEST, "Preview key must be a .jpg under previews/.")
     if src.group(1, 2) != dst.group(1, 2):
         raise errors.ProcessingError(errors.INVALID_REQUEST, "Preview must belong to the same studio and project as its source.")
+
+
+def validate_edit_keys(source_key: str, output_key: str) -> None:
+    """Edits read an original and write {studio}/{project}/edited-previews/{photo}/v{n}.jpg
+    of the same studio/project — never originals/, references/ or previews/."""
+    src = ORIGINAL_KEY.match(source_key or "")
+    if not src:
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Edits must read an originals/ object.")
+    dst = EDITED_KEY.match(output_key or "")
+    if not dst:
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Edited output must be edited-previews/{photoId}/v{version}.jpg.")
+    if src.group(1, 2) != dst.group(1, 2):
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Edited output must belong to the same studio and project as its source.")
+
+
+def validate_full_keys(source_key: str, output_key: str) -> None:
+    """Full renders read an original and write a NEW, uniquely named object
+    {studio}/{project}/edited/{photo}/v{n}/{renderId}.jpg of the same studio/project."""
+    src = ORIGINAL_KEY.match(source_key or "")
+    if not src:
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Renders must read an originals/ object.")
+    dst = FULL_KEY.match(output_key or "")
+    if not dst:
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Output must be edited/{photoId}/v{version}/{renderId}.jpg.")
+    if src.group(1, 2) != dst.group(1, 2):
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Output must belong to the same studio and project as its source.")
+
+
+def upload_with_checksum(s3, bucket: str, key: str, path: str, sha256_hex: str) -> None:
+    """Uploads with a SHA-256 checksum that S3 verifies on receipt (it rejects
+    the PUT with BadDigest on mismatch) and stores with the object, so the
+    backend can verify it again later. Never relies on ETags (not an MD5 for
+    multipart uploads)."""
+    import base64
+    b64 = base64.b64encode(bytes.fromhex(sha256_hex)).decode()
+    try:
+        with open(path, "rb") as fh:
+            resp = s3.put_object(Bucket=bucket, Key=key, Body=fh, ContentType="image/jpeg",
+                                 ChecksumAlgorithm="SHA256", ChecksumSHA256=b64, CacheControl="private, max-age=300")
+    except (ClientError, BotoCoreError) as err:
+        raise _storage_error(err, "Uploading output") from err
+    echoed = resp.get("ChecksumSHA256")
+    if echoed and echoed != b64:
+        raise errors.ProcessingError(errors.STORAGE_ERROR, "Storage reported a different checksum for the uploaded output.", retryable=True)
 
 
 def client(settings: Settings):

@@ -4,7 +4,9 @@
 # Creates (idempotently) an IAM user whose only permissions are, on the
 # private AI-editor bucket:
 #   • read  {studio}/{project}/originals/*  and  .../references/*
-#   • write {studio}/{project}/previews/*
+#   • write {studio}/{project}/previews/*        (Phase 3 baseline previews)
+#   • write {studio}/{project}/edited-previews/* (Phase 4 edited previews)
+#   • write {studio}/{project}/edited/*          (Phase 5 full-resolution renders)
 # No delete, no list, and no write anywhere else — so the processor cannot
 # overwrite or delete original photographs, even if compromised.
 #
@@ -22,7 +24,7 @@ policy() {
   {"Sid":"ReadOriginalsAndReferences","Effect":"Allow","Action":["s3:GetObject"],
    "Resource":["arn:aws:s3:::$BUCKET/*/*/originals/*","arn:aws:s3:::$BUCKET/*/*/references/*"]},
   {"Sid":"WritePreviewsOnly","Effect":"Allow","Action":["s3:PutObject"],
-   "Resource":["arn:aws:s3:::$BUCKET/*/*/previews/*"]}
+   "Resource":["arn:aws:s3:::$BUCKET/*/*/previews/*","arn:aws:s3:::$BUCKET/*/*/edited-previews/*","arn:aws:s3:::$BUCKET/*/*/edited/*"]}
 ]}
 EOF
 }
@@ -34,7 +36,7 @@ if ! aws iam get-user --user-name "$IAM_USER" >/dev/null 2>&1; then
   echo "• IAM user $IAM_USER created"
 fi
 aws iam put-user-policy --user-name "$IAM_USER" --policy-name ai-processor-bucket-access --policy-document "$(policy)"
-echo "• Policy: GetObject on originals/ + references/, PutObject on previews/ only (no delete)"
+echo "• Policy: GetObject on originals/ + references/, PutObject on previews/, edited-previews/ and edited/ only (no delete)"
 
 if [ "$(aws iam list-access-keys --user-name "$IAM_USER" --query 'length(AccessKeyMetadata)')" = "0" ]; then
   umask 077

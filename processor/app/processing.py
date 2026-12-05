@@ -31,6 +31,25 @@ class PhotoJob:
 
 
 @dataclass
+class EditJob:
+    job_id: str
+    source_key: str
+    output_key: str
+    extension: str
+    recipe: dict
+
+
+@dataclass
+class FullRenderJob:
+    job_id: str
+    source_key: str
+    output_key: str
+    extension: str
+    recipe: dict
+    jpeg_quality: int = 95
+
+
+@dataclass
 class ReferenceJob:
     job_id: str
     source_key: str
@@ -116,6 +135,108 @@ def run_photo_job(job: PhotoJob, settings: Settings) -> dict:
     }
 
 
+def run_edit_job(job: EditJob, settings: Settings) -> dict:
+    """Renders an edited preview from the ORIGINAL file with a validated
+    recipe. Never reads or writes the baseline preview or the original."""
+    from .editing import ENGINE_VERSION, RECIPE_VERSION, pipeline, source
+    from .editing.recipe import Recipe
+
+    recipe = Recipe.model_validate(job.recipe)
+    ext = job.extension.lower().lstrip(".")
+    storage.validate_edit_keys(job.source_key, job.output_key)
+    s3 = storage.client(settings)
+    metrics: dict = {}
+    t_total = time.perf_counter()
+    os.makedirs(settings.tmp_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=settings.tmp_dir, prefix=f"job-{job.job_id}-") as tmp:
+        local, size = _fetch(s3, settings, job.source_key, ext, tmp, metrics)
+        t = time.perf_counter()
+        if ext in decode.RAW_EXTENSIONS:
+            src = source.load_raw(local, recipe.whiteBalance, settings.half_size, settings.max_pixels, settings.preview_max_edge)
+        elif ext in decode.RASTER_EXTENSIONS:
+            src = source.load_raster(local, recipe.whiteBalance, settings.max_pixels, settings.preview_max_edge)
+        else:
+            raise errors.ProcessingError(errors.UNSUPPORTED_FORMAT, f".{ext} files aren't supported.")
+        metrics["decodeMs"] = _ms(t)
+        t = time.perf_counter()
+        rgb, stages = pipeline.render(src.linear, recipe)
+        del src.linear
+        metrics["editMs"] = _ms(t)
+        metrics["stages"] = stages
+        t = time.perf_counter()
+        out = os.path.join(tmp, "edited.jpg")
+        result = preview.write_preview(rgb, out, settings.preview_max_edge, settings.preview_quality)
+        metrics["encodeMs"] = _ms(t)
+        t = time.perf_counter()
+        storage.upload_preview(s3, settings.bucket, job.output_key, out)
+        metrics["uploadMs"] = _ms(t)
+    metrics["totalMs"] = _ms(t_total)
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    metrics["cpuMs"] = int((usage.ru_utime + usage.ru_stime) * 1000)
+    metrics["peakRssMb"] = peak_rss_mb()
+    info = {k: (float(v) if hasattr(v, "item") else v) for k, v in src.info.items() if k != "asShot"}
+    as_shot = src.info.get("asShot")
+    if as_shot:
+        info["asShot"] = {k: float(v) for k, v in as_shot.items()}
+    return {
+        "output": {"key": job.output_key, **result},
+        "engineVersion": ENGINE_VERSION,
+        "recipeVersion": RECIPE_VERSION,
+        "source": info,
+        "metrics": metrics,
+    }
+
+
+def run_full_render_job(job: FullRenderJob, settings: Settings) -> dict:
+    """Full-resolution render from the ORIGINAL with an immutable recipe
+    snapshot → validated JPEG → checksummed upload to edited/. The original,
+    baseline previews and edited previews are never written."""
+    from .editing import ENGINE_VERSION, RECIPE_VERSION, fullres, output
+    from .editing.recipe import Recipe
+
+    recipe = Recipe.model_validate(job.recipe)
+    ext = job.extension.lower().lstrip(".")
+    storage.validate_full_keys(job.source_key, job.output_key)
+    s3 = storage.client(settings)
+    metrics: dict = {}
+    t_total = time.perf_counter()
+    os.makedirs(settings.tmp_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=settings.tmp_dir, prefix=f"job-{job.job_id}-") as tmp:
+        local, size = _fetch(s3, settings, job.source_key, ext, tmp, metrics)
+        source_sha = output.sha256_file(local)                       # identifies exactly which original was rendered
+        t = time.perf_counter()
+        meta, meta_warning = metadata.extract(local, settings.exiftool_path)
+        metrics["metadataMs"] = _ms(t)
+        rgb, info = fullres.render_full(local, ext, recipe, max_pixels=settings.full_max_pixels,
+                                        preview_edge=settings.preview_max_edge, tile_core=settings.tile_size, timings=metrics)
+        t = time.perf_counter()
+        out = os.path.join(tmp, "render.jpg")
+        written = output.write_jpeg(rgb, out, job.jpeg_quality, meta)
+        h, w = rgb.shape[:2]
+        del rgb
+        metrics["encodeMs"] = _ms(t)
+        t = time.perf_counter()
+        checks = output.validate_jpeg(out, w, h)
+        metrics["validateMs"] = _ms(t)
+        metrics["tempBytes"] = sum(os.path.getsize(os.path.join(tmp, f)) for f in os.listdir(tmp))
+        t = time.perf_counter()
+        storage.upload_with_checksum(s3, settings.bucket, job.output_key, out, checks["sha256"])
+        metrics["uploadMs"] = _ms(t)
+    metrics["totalMs"] = _ms(t_total)
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    metrics["cpuMs"] = int((usage.ru_utime + usage.ru_stime) * 1000)
+    metrics["peakRssMb"] = peak_rss_mb()
+    clean = {k: (float(v) if hasattr(v, "item") else v) for k, v in info.items() if k != "asShot"}
+    return {
+        "output": {"key": job.output_key, **checks, "jpegQuality": job.jpeg_quality},
+        "source": {"sha256": source_sha, "sizeBytes": size, **clean},
+        "engineVersion": ENGINE_VERSION,
+        "recipeVersion": RECIPE_VERSION,
+        "warnings": [meta_warning] if meta_warning else [],
+        "metrics": metrics,
+    }
+
+
 def peak_rss_mb() -> float:
     """This process's own peak resident memory. ru_maxrss is inherited from
     the parent across fork/exec on Linux, so read VmHWM instead."""
@@ -154,6 +275,10 @@ def _child(kind: str, payload: dict, settings: Settings, conn) -> None:
     try:
         if kind == "photo":
             result = run_photo_job(PhotoJob(**payload), settings)
+        elif kind == "edit":
+            result = run_edit_job(EditJob(**payload), settings)
+        elif kind == "full":
+            result = run_full_render_job(FullRenderJob(**payload), settings)
         else:
             result = run_reference_job(ReferenceJob(**payload), settings)
         conn.send({"ok": True, "result": result})
@@ -170,25 +295,27 @@ def _child(kind: str, payload: dict, settings: Settings, conn) -> None:
 _CTX = mp.get_context("forkserver")
 # Import heavy modules once in the (single-threaded) fork server; every job
 # is still a brand-new process whose memory is freed when it exits.
-_CTX.set_forkserver_preload(["app.processing", "app.decode", "app.metadata", "app.preview", "app.storage", "numpy", "rawpy", "PIL.Image", "boto3"])
+_CTX.set_forkserver_preload(["app.processing", "app.decode", "app.metadata", "app.preview", "app.storage", "app.editing.pipeline", "app.editing.fullres", "app.editing.output",
+                             "app.editing.source", "numpy", "rawpy", "cv2", "PIL.Image", "boto3"])
 
 
 def run_isolated(kind: str, payload: dict, settings: Settings) -> dict:
     """Runs a job in a child process with a hard timeout. Raises
     ProcessingError on failure."""
+    timeout_s = settings.full_timeout_s if kind == "full" else settings.job_timeout_s
     parent, child = _CTX.Pipe(duplex=False)
     proc = _CTX.Process(target=_child, args=(kind, payload, settings, child), daemon=True)
     proc.start()
     child.close()
     try:
-        if parent.poll(settings.job_timeout_s):
+        if parent.poll(timeout_s):
             msg = parent.recv()
             proc.join(10)
             if msg["ok"]:
                 return msg["result"]
             e = msg["error"]
             raise errors.ProcessingError(e["code"], e["message"], e["retryable"])
-        raise errors.ProcessingError(errors.TIMEOUT, f"Processing took longer than {settings.job_timeout_s}s.", retryable=True)
+        raise errors.ProcessingError(errors.TIMEOUT, f"Processing took longer than {timeout_s}s.", retryable=True)
     except EOFError:
         proc.join(5)
         # Child died without reporting: SIGKILL is almost always the OOM killer.

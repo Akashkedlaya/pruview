@@ -9,6 +9,7 @@
 // File bytes never pass through this server — it signs short-lived S3 URLs
 // and verifies what landed in S3 (size + content signature) before marking
 // anything UPLOADED. Confirm/complete calls are idempotent.
+const crypto = require('crypto')
 const express = require('express')
 const { v4: uuidv4 } = require('uuid')
 const { Prisma } = require('@prisma/client')
@@ -19,6 +20,7 @@ const C = require('../lib/editor/config')
 const { matchesExtension } = require('../lib/editor/fileSignature')
 const { deriveProjectStatus, missingRequiredCategories } = require('../lib/editor/status')
 const jobs = require('../lib/editor/jobs')
+const recipes = require('../lib/editor/recipe')
 
 const router = express.Router()
 // Registering a few thousand photos in one request needs more than the
@@ -248,6 +250,10 @@ router.get('/config', (req, res) => {
     photoExtensions: C.PHOTO_EXTENSIONS, referenceExtensions: C.REFERENCE_EXTENSIONS,
     requiredCategories: C.REQUIRED_CATEGORIES,
     processingEnabled: c.processingEnabled,
+    editingEnabled: c.processingEnabled && c.editingEnabled,
+    editingDevTools: c.processingEnabled && c.editingEnabled && c.editingDevTools,
+    fullRenderEnabled: c.processingEnabled && c.editingEnabled && c.fullRenderEnabled,
+    fullRenderJpegQuality: c.fullRenderJpegQuality,
   })
 })
 
@@ -647,6 +653,271 @@ router.get('/projects/:projectId/photos/:photoId', h(async (req, res) => {
     processingAttempts: photo.processingAttempts, processedAt: photo.processedAt,
     lastErrorCode: job?.lastErrorCode || null, metrics: job?.metrics || null,
   })
+}))
+
+// ── Phase 4: editing recipes and edited previews ────────────────────
+
+function requireEditing() {
+  const c = C.load()
+  if (!(c.processingEnabled && c.editingEnabled)) throw new HttpError(409, 'Editing is not switched on yet.')
+}
+
+const versionJson = v => v && ({
+  id: v.id, version: v.version, recipeVersion: v.recipeVersion, engineVersion: v.engineVersion, params: v.params,
+  createdAt: v.createdAt, renderStatus: v.renderStatus, renderError: v.renderError,
+  previewWidth: v.previewWidth, previewHeight: v.previewHeight, previewSizeBytes: v.previewSizeBytes,
+  renderDurationMs: v.renderDurationMs, renderedAt: v.renderedAt,
+})
+
+async function loadEditablePhoto(req) {
+  const project = await loadProject(req)
+  const photo = await loadPhoto(req, project)
+  return { project, photo }
+}
+
+async function currentVersion(photoId) {
+  const r = await prisma.photoRecipe.findUnique({ where: { photoId } })
+  if (!r || r.currentVersion === 0) return { recipe: r, version: null }
+  const version = await prisma.photoRecipeVersion.findUnique({ where: { recipeId_version: { recipeId: r.id, version: r.currentVersion } } })
+  return { recipe: r, version }
+}
+
+function parseBaseVersion(value) {
+  if (!Number.isInteger(value) || value < 0) throw new HttpError(400, 'baseVersion (the version you edited from; 0 for none) is required.')
+  return value
+}
+
+// Saves params as the next version, if nobody saved since baseVersion
+// (optimistic concurrency: a stale save gets 409 instead of overwriting).
+async function saveVersion({ project, photo, params, baseVersion, userId }) {
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`
+      INSERT INTO "PhotoRecipe" ("photoId", "projectId", "currentVersion", "updatedAt")
+      VALUES (${photo.id}, ${project.id}, 0, now()) ON CONFLICT ("photoId") DO NOTHING`
+    const [r] = await tx.$queryRaw`SELECT id, "currentVersion" FROM "PhotoRecipe" WHERE "photoId" = ${photo.id} FOR UPDATE`
+    if (baseVersion !== r.currentVersion) {
+      throw new HttpError(409, 'This recipe was changed since you loaded it. Reload and try again.', { currentVersion: r.currentVersion })
+    }
+    const next = r.currentVersion + 1
+    const v = await tx.photoRecipeVersion.create({
+      data: { recipeId: r.id, photoId: photo.id, projectId: project.id, version: next, recipeVersion: recipes.RECIPE_VERSION,
+              engineVersion: recipes.ENGINE_VERSION, params, createdById: userId },
+    })
+    await tx.photoRecipe.update({ where: { id: r.id }, data: { currentVersion: next } })
+    return v
+  })
+}
+
+// GET .../recipe — current recipe (neutral baseline if none saved yet).
+router.get('/projects/:projectId/photos/:photoId/recipe', h(async (req, res) => {
+  const { photo } = await loadEditablePhoto(req)
+  const { version } = await currentVersion(photo.id)
+  res.json({
+    photoId: photo.id, currentVersion: version?.version ?? 0, current: versionJson(version),
+    params: version?.params ?? recipes.neutralRecipe(), neutral: recipes.neutralRecipe(), engineVersion: recipes.ENGINE_VERSION,
+  })
+}))
+
+// PUT .../recipe — { params, baseVersion } → new version. ?render=true also queues a render.
+router.put('/projects/:projectId/photos/:photoId/recipe', h(async (req, res) => {
+  requireEditing()
+  const { project, photo } = await loadEditablePhoto(req)
+  if (photo.status !== 'UPLOADED') throw new HttpError(409, 'Only uploaded photos can be edited.')
+  const baseVersion = parseBaseVersion(req.body?.baseVersion)
+  const result = recipes.validateRecipe(req.body?.params)
+  if (!result.ok) throw new HttpError(400, 'Invalid editing recipe.', { errors: result.errors })
+  const v = await saveVersion({ project, photo, params: result.recipe, baseVersion, userId: req.user.id })
+  if (req.query.render === 'true') await jobs.enqueueRender(project.id, v.id)
+  res.status(201).json({ current: versionJson(await prisma.photoRecipeVersion.findUnique({ where: { id: v.id } })) })
+}))
+
+// POST .../recipe/reset — { baseVersion } → new version with neutral (baseline) params.
+router.post('/projects/:projectId/photos/:photoId/recipe/reset', h(async (req, res) => {
+  requireEditing()
+  const { project, photo } = await loadEditablePhoto(req)
+  const v = await saveVersion({ project, photo, params: recipes.neutralRecipe(), baseVersion: parseBaseVersion(req.body?.baseVersion), userId: req.user.id })
+  res.status(201).json({ current: versionJson(v) })
+}))
+
+// GET .../recipe/history — every saved version, newest first.
+router.get('/projects/:projectId/photos/:photoId/recipe/history', h(async (req, res) => {
+  const { photo } = await loadEditablePhoto(req)
+  const versions = await prisma.photoRecipeVersion.findMany({ where: { photoId: photo.id }, orderBy: { version: 'desc' }, take: 200 })
+  res.json({ versions: versions.map(versionJson) })
+}))
+
+// POST .../recipe/render — render the current version (idempotent per version).
+router.post('/projects/:projectId/photos/:photoId/recipe/render', h(async (req, res) => {
+  requireEditing()
+  const { project, photo } = await loadEditablePhoto(req)
+  const { version } = await currentVersion(photo.id)
+  if (!version) throw new HttpError(409, 'Save a recipe before rendering.')
+  const queued = await jobs.enqueueRender(project.id, version.id)
+  res.status(202).json({ queued: queued > 0, current: versionJson(await prisma.photoRecipeVersion.findUnique({ where: { id: version.id } })) })
+}))
+
+// GET .../recipe/render — render status of the current (or ?version=N) version.
+router.get('/projects/:projectId/photos/:photoId/recipe/render', h(async (req, res) => {
+  const { photo } = await loadEditablePhoto(req)
+  let v
+  if (req.query.version !== undefined) {
+    v = await prisma.photoRecipeVersion.findFirst({ where: { photoId: photo.id, version: id(req.query.version) } })
+    if (!v) throw new HttpError(404, 'Recipe version not found.')
+  } else {
+    v = (await currentVersion(photo.id)).version
+  }
+  res.json({ current: versionJson(v) })
+}))
+
+// POST .../recipe/render/retry — retry a FAILED render of the current version.
+router.post('/projects/:projectId/photos/:photoId/recipe/render/retry', h(async (req, res) => {
+  requireEditing()
+  const { photo } = await loadEditablePhoto(req)
+  const { version } = await currentVersion(photo.id)
+  if (!version || version.renderStatus !== 'FAILED') throw new HttpError(409, 'Only a failed render can be retried.')
+  await jobs.retryRender(version.id)
+  res.json({ current: versionJson(await prisma.photoRecipeVersion.findUnique({ where: { id: version.id } })) })
+}))
+
+// GET .../recipe/edited-preview-url[?version=N] — short-lived signed URL.
+router.get('/projects/:projectId/photos/:photoId/recipe/edited-preview-url', h(async (req, res) => {
+  const { photo } = await loadEditablePhoto(req)
+  const v = req.query.version !== undefined
+    ? await prisma.photoRecipeVersion.findFirst({ where: { photoId: photo.id, version: id(req.query.version) } })
+    : (await currentVersion(photo.id)).version
+  if (!v || v.renderStatus !== 'READY' || !v.editedPreviewKey) throw new HttpError(409, 'No rendered edited preview for this version yet.')
+  const name = photo.originalFilename.replace(/\.[^.]+$/, '') + `-edit-v${v.version}.jpg`
+  res.json({ url: await storage.presignGet(v.editedPreviewKey, name), version: v.version, expiresIn: C.load().previewTtlSeconds })
+}))
+
+// ── Phase 5: full-resolution renders ────────────────────────────────
+
+function requireFullRender() {
+  const c = C.load()
+  if (!(c.processingEnabled && c.editingEnabled && c.fullRenderEnabled)) throw new HttpError(409, 'Full-resolution rendering is not switched on yet.')
+}
+
+const renderJson = (r, currentVersion) => r && ({
+  id: r.id, photoId: r.photoId, recipeVersion: r.version, engineVersion: r.engineVersion,
+  format: r.format, jpegQuality: r.jpegQuality, colourProfile: r.colourProfile, status: r.status, attempts: r.attempts,
+  width: r.outputWidth, height: r.outputHeight, sizeBytes: r.outputSizeBytes, sha256: r.outputSha256, sourceSha256: r.sourceSha256,
+  durationMs: r.durationMs, error: r.error, createdAt: r.createdAt, completedAt: r.completedAt,
+  // Current = rendered from the photo's current recipe version.
+  current: r.status === 'RENDERED' && currentVersion !== undefined && r.version === currentVersion,
+})
+
+function parseQuality(v) {
+  if (v === undefined) return C.load().fullRenderJpegQuality
+  if (!Number.isInteger(v) || v < 70 || v > 100) throw new HttpError(400, 'jpegQuality must be an integer from 70 to 100.')
+  return v
+}
+
+// Creates (or returns the existing) render of the photo's CURRENT recipe
+// version with these output settings. Idempotent via the unique key
+// (recipe version, format, quality, colour profile).
+async function requestRender({ project, photo, quality, userId }) {
+  if (photo.status !== 'UPLOADED') return { error: 'Only uploaded and verified photos can be rendered.' }
+  const { version } = await currentVersion(photo.id)
+  if (!version) return { error: 'Save an editing recipe before rendering.' }
+  const where = { recipeVersionId_format_jpegQuality_colourProfile: { recipeVersionId: version.id, format: 'JPEG', jpegQuality: quality, colourProfile: 'sRGB IEC61966-2.1' } }
+  let render = await prisma.photoRender.findUnique({ where })
+  let created = false
+  if (!render) {
+    const id = crypto.randomUUID()
+    try {
+      render = await prisma.photoRender.create({
+        data: {
+          id, photoId: photo.id, projectId: project.id, recipeVersionId: version.id, version: version.version,
+          engineVersion: version.engineVersion, recipeSnapshot: version.params, sourceKey: photo.s3Key,
+          jpegQuality: quality, outputKey: jobs.fullKeyFor(project.adminId, project.id, photo.id, version.version, id), createdById: userId,
+        },
+      })
+      created = true
+    } catch (err) {
+      if (err?.code !== 'P2002') throw err
+      render = await prisma.photoRender.findUnique({ where })       // lost a race with a duplicate request
+    }
+  }
+  await jobs.enqueueFullRender(project.id, render.id)
+  return { render, created, currentVersion: version.version }
+}
+
+// POST .../photos/:photoId/renders — { jpegQuality? }
+router.post('/projects/:projectId/photos/:photoId/renders', h(async (req, res) => {
+  requireFullRender()
+  const { project, photo } = await loadEditablePhoto(req)
+  const r = await requestRender({ project, photo, quality: parseQuality(req.body?.jpegQuality), userId: req.user.id })
+  if (r.error) throw new HttpError(409, r.error)
+  res.status(r.created ? 202 : 200).json({ created: r.created, render: renderJson(r.render, r.currentVersion) })
+}))
+
+// POST .../renders — { photoIds: [...], jpegQuality? } small selections only.
+router.post('/projects/:projectId/renders', h(async (req, res) => {
+  requireFullRender()
+  const project = await loadProject(req)
+  const max = C.load().fullRenderMaxBatch
+  const ids = req.body?.photoIds
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > max || !ids.every(n => Number.isInteger(n) && n > 0)) {
+    throw new HttpError(400, `photoIds must be 1–${max} photo ids.`)
+  }
+  const quality = parseQuality(req.body?.jpegQuality)
+  const photos = await prisma.projectPhoto.findMany({ where: { projectId: project.id, id: { in: [...new Set(ids)] } } })
+  const results = []
+  for (const photo of photos) {
+    const r = await requestRender({ project, photo, quality, userId: req.user.id })
+    results.push(r.error ? { photoId: photo.id, error: r.error } : { photoId: photo.id, created: r.created, render: renderJson(r.render, r.currentVersion) })
+  }
+  const found = new Set(photos.map(p => p.id))
+  for (const id of ids) if (!found.has(id)) results.push({ photoId: id, error: 'Photo not found.' })
+  res.status(202).json({ results })
+}))
+
+// GET .../photos/:photoId/renders — every output version for the photo.
+router.get('/projects/:projectId/photos/:photoId/renders', h(async (req, res) => {
+  const { photo } = await loadEditablePhoto(req)
+  const { version } = await currentVersion(photo.id)
+  const renders = await prisma.photoRender.findMany({ where: { photoId: photo.id }, orderBy: { createdAt: 'desc' }, take: 100 })
+  res.json({ currentVersion: version?.version ?? 0, renders: renders.map(r => renderJson(r, version?.version)) })
+}))
+
+async function loadRender(req, project) {
+  const r = await prisma.photoRender.findFirst({ where: { id: String(req.params.renderId), projectId: project.id } })
+  if (!r) throw new HttpError(404, 'Render not found.')
+  return r
+}
+
+// GET .../renders-summary — counts, measured throughput, ETA (null until measured).
+router.get('/projects/:projectId/renders-summary', h(async (req, res) => {
+  const project = await loadProject(req)
+  res.json(await jobs.renderSummary(project.id))
+}))
+
+// GET .../renders/:renderId — status + output metadata.
+router.get('/projects/:projectId/renders/:renderId', h(async (req, res) => {
+  const project = await loadProject(req)
+  const r = await loadRender(req, project)
+  const { version } = await currentVersion(r.photoId)
+  res.json({ render: { ...renderJson(r, version?.version), metrics: r.metrics } })
+}))
+
+// POST .../renders/:renderId/retry — retry a failed render.
+router.post('/projects/:projectId/renders/:renderId/retry', h(async (req, res) => {
+  requireFullRender()
+  const project = await loadProject(req)
+  const r = await loadRender(req, project)
+  if (r.status !== 'RENDER_FAILED') throw new HttpError(409, 'Only a failed render can be retried.')
+  await jobs.retryFullRender(r.id)
+  res.json({ render: renderJson(await prisma.photoRender.findUnique({ where: { id: r.id } })) })
+}))
+
+// GET .../renders/:renderId/url[?download=true] — short-lived signed URL.
+router.get('/projects/:projectId/renders/:renderId/url', h(async (req, res) => {
+  const project = await loadProject(req)
+  const r = await loadRender(req, project)
+  if (r.status !== 'RENDERED') throw new HttpError(409, 'This render is not ready.')
+  const photo = await prisma.projectPhoto.findUnique({ where: { id: r.photoId }, select: { originalFilename: true } })
+  const name = photo.originalFilename.replace(/\.[^.]+$/, '') + `-v${r.version}.jpg`
+  res.json({ url: await storage.presignGet(r.outputKey, name, req.query.download === 'true' ? 'attachment' : 'inline'), expiresIn: C.load().previewTtlSeconds })
 }))
 
 module.exports = router

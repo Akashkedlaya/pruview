@@ -53,12 +53,31 @@ function presignPut(key) {
   return sign(new PutObjectCommand({ Bucket: cfg().bucket, Key: key }))
 }
 
-function presignGet(key, filename) {
+function presignGet(key, filename, disposition = 'inline') {
   const c = cfg()
   return sign(new GetObjectCommand({
     Bucket: c.bucket, Key: key,
-    ResponseContentDisposition: `inline; filename="${encodeURIComponent(filename)}"`,
+    ResponseContentDisposition: `${disposition}; filename="${encodeURIComponent(filename)}"`,
   }), c.previewTtlSeconds)
+}
+
+// Independently verifies an uploaded render: size, and SHA-256 — from S3's
+// stored checksum when the store returns one, otherwise by reading the
+// object back and hashing it. Never treats an ETag as an MD5.
+async function verifyObjectSha256(key, expectedSize, expectedSha256Hex) {
+  const crypto = require('crypto')
+  const c = cfg()
+  const head = await s3().send(new HeadObjectCommand({ Bucket: c.bucket, Key: key, ChecksumMode: 'ENABLED' }))
+  if (head.ContentLength !== expectedSize) return { ok: false, reason: `size ${head.ContentLength} != ${expectedSize}` }
+  const expectedB64 = Buffer.from(expectedSha256Hex, 'hex').toString('base64')
+  if (head.ChecksumSHA256) {
+    return head.ChecksumSHA256 === expectedB64 ? { ok: true, method: 's3-checksum' } : { ok: false, reason: 'stored SHA-256 mismatch' }
+  }
+  const obj = await s3().send(new GetObjectCommand({ Bucket: c.bucket, Key: key }))
+  const hash = crypto.createHash('sha256')
+  for await (const chunk of obj.Body) hash.update(chunk)
+  const hex = hash.digest('hex')
+  return hex === expectedSha256Hex ? { ok: true, method: 'read-back' } : { ok: false, reason: 'read-back SHA-256 mismatch' }
 }
 
 async function createMultipart(key) {
@@ -121,7 +140,19 @@ async function inspectObject(key) {
   return { exists: true, size, format: detectFormat(head) }
 }
 
+// Deletes a superseded EDITED preview only. The key pattern is enforced here
+// so this can never touch originals, references or baseline previews, even
+// if the IAM policy were broader than intended.
+const EDITED_KEY = /^\d+\/\d+\/edited-previews\/\d+\/v\d+\.jpg$/
+async function deleteEditedPreview(key) {
+  if (!EDITED_KEY.test(key)) throw new Error('Refusing to delete a non edited-preview key.')
+  const { DeleteObjectCommand } = require('@aws-sdk/client-s3')
+  await s3().send(new DeleteObjectCommand({ Bucket: cfg().bucket, Key: key }))
+}
+
 module.exports = {
+  verifyObjectSha256,
+  deleteEditedPreview,
   isConfigured, presignPut, presignGet, createMultipart, presignPart, listParts,
   completeMultipart, abortMultipart, inspectObject,
 }

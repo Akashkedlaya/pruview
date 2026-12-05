@@ -13,8 +13,9 @@
 #   • a lifecycle rule that aborts multipart uploads abandoned for 7 days
 #     (e.g. a browser tab closed mid-upload)
 #   • an IAM user with a least-privilege policy for this bucket only:
-#     put/get objects and manage multipart uploads. No delete, no list,
-#     no access to any other bucket.
+#     put/get objects and manage multipart uploads; delete ONLY superseded
+#     edited previews (*/*/edited-previews/*, Phase 4 retention). No list,
+#     no delete of originals/references/previews, no other bucket.
 #
 # It does not touch the Gallery bucket or any existing object.
 #
@@ -80,7 +81,9 @@ aws iam put-user-policy --user-name "$IAM_USER" --policy-name ai-editor-bucket-a
 {"Version":"2012-10-17","Statement":[{
   "Sid":"EditorObjectAccess","Effect":"Allow",
   "Action":["s3:PutObject","s3:GetObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],
-  "Resource":"arn:aws:s3:::$BUCKET/*"}]}
+  "Resource":"arn:aws:s3:::$BUCKET/*"},
+ {"Sid":"DeleteSupersededEditedPreviewsOnly","Effect":"Allow","Action":["s3:DeleteObject"],
+  "Resource":"arn:aws:s3:::$BUCKET/*/*/edited-previews/*"}]}
 EOF
 )"
 echo "• IAM policy: PutObject, GetObject, AbortMultipartUpload, ListMultipartUploadParts on $BUCKET/* only"

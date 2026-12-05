@@ -44,6 +44,12 @@ class Settings:
     max_tmp_bytes: int
     clock_skew_s: int
     exiftool_path: str
+    full_max_pixels: int
+    full_timeout_s: int
+    full_concurrency: int
+    tile_size: int
+    full_bytes_per_pixel: int
+    full_base_mb: int
 
 
 def load() -> Settings:
@@ -65,4 +71,13 @@ def load() -> Settings:
         max_tmp_bytes=_int("PROCESSOR_MAX_TMP_BYTES", 2048 * MB, 64 * MB),
         clock_skew_s=_int("PROCESSOR_CLOCK_SKEW_SECONDS", 300, 30, 3600),
         exiftool_path=os.environ.get("EXIFTOOL_PATH", "exiftool"),
+        # Phase 5 full-resolution rendering
+        full_max_pixels=_int("PROCESSOR_FULL_MAX_PIXELS", 62_000_000, 1),
+        full_timeout_s=_int("PROCESSOR_FULL_TIMEOUT_SECONDS", 900, 30, 3600),
+        full_concurrency=_int("PROCESSOR_FULL_CONCURRENCY", 1, 1, 4),
+        tile_size=_int("PROCESSOR_TILE_SIZE", 1024, 256, 4096),
+        # Admission estimate = base + bytes/pixel. Measured peaks (1 CPU): 489–592 MB
+        # for 20–30 MP — mostly fixed (frame + one tile), so a base + slope model.
+        full_bytes_per_pixel=_int("PROCESSOR_FULL_BYTES_PER_PIXEL", 16, 4, 200),
+        full_base_mb=_int("PROCESSOR_FULL_BASE_MB", 200, 0, 4096),
     )

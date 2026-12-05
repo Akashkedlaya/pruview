@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { editorApi } from '../lib/api'
+import EditPanel from './EditPanel'
 import {
   formatBytes, formatCaptureTime, formatDuration,
   type PhotoDetail, type ProcessingState, type ServerPhoto,
@@ -12,10 +13,11 @@ const PAGE = 48
 // Preview generation (Phase 3). Previews are neutral renderings of the RAW
 // files for viewing — they are NOT AI-edited photos. Processing runs on the
 // server, so it continues if the photographer leaves or closes the page.
-export default function PreviewsSection({ projectId, photos, processingEnabled }: {
+export default function PreviewsSection({ projectId, photos, processingEnabled, editing = { enabled: false, devTools: false } }: {
   projectId: number
   photos: ServerPhoto[]
   processingEnabled: boolean
+  editing?: { enabled: boolean; devTools: boolean; fullRender?: boolean }
 }) {
   const [state, setState] = useState<ProcessingState | null>(null)
   const [urls, setUrls] = useState<Record<number, string>>({})
@@ -172,7 +174,7 @@ export default function PreviewsSection({ projectId, photos, processingEnabled }
       )}
 
       {selected !== null && (
-        <PhotoPanel projectId={projectId} photoId={selected} previewUrl={urls[selected]} processingEnabled={processingEnabled}
+        <PhotoPanel projectId={projectId} photoId={selected} previewUrl={urls[selected]} processingEnabled={processingEnabled} editing={editing}
           onClose={() => setSelected(null)} onRetry={async () => { await retry(selected); setSelected(null) }} />
       )}
     </Shell>
@@ -183,8 +185,9 @@ function Shell({ children }: { children: React.ReactNode }) {
   return <section className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl p-5 sm:p-6">{children}</section>
 }
 
-function PhotoPanel({ projectId, photoId, previewUrl, processingEnabled, onClose, onRetry }: {
-  projectId: number; photoId: number; previewUrl?: string; processingEnabled: boolean; onClose: () => void; onRetry: () => void
+function PhotoPanel({ projectId, photoId, previewUrl, processingEnabled, editing, onClose, onRetry }: {
+  projectId: number; photoId: number; previewUrl?: string; processingEnabled: boolean
+  editing: { enabled: boolean; devTools: boolean; fullRender?: boolean }; onClose: () => void; onRetry: () => void
 }) {
   const [d, setD] = useState<PhotoDetail | null>(null)
   const [err, setErr] = useState('')
@@ -248,6 +251,11 @@ function PhotoPanel({ projectId, photoId, previewUrl, processingEnabled, onClose
             </dl>
           </div>
         </div>
+        {editing.enabled && d?.processingStatus === 'PREVIEW_READY' && (
+          <div className="px-5 pb-5">
+            <EditPanel projectId={projectId} photoId={photoId} baselineUrl={previewUrl} devTools={editing.devTools} fullRender={!!editing.fullRender} />
+          </div>
+        )}
       </div>
     </div>
   )

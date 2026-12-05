@@ -254,6 +254,8 @@ model EditingProject {
   references  ReferenceImage[]
   photos      ProjectPhoto[]
   jobs        ProcessingJob[]
+  recipes     PhotoRecipe[]
+  renders     PhotoRender[]
 
   @@index([adminId, createdAt])
 }
@@ -316,6 +318,8 @@ model ProjectPhoto {
   previewSizeBytes     Int?
   photoMetadata        Json?     // camera, lens, ISO, aperture, shutter, focal length, capture time, dimensions, orientation (no GPS)
   jobs                 ProcessingJob[]
+  recipe               PhotoRecipe?
+  renders              PhotoRender[]
 
   @@unique([projectId, clientFileKey])
   @@index([projectId, status])
@@ -335,6 +339,10 @@ model ProcessingJob {
   photo          ProjectPhoto?   @relation(fields: [photoId], references: [id], onDelete: Cascade)
   referenceId    Int?
   reference      ReferenceImage? @relation(fields: [referenceId], references: [id], onDelete: Cascade)
+  recipeVersionId Int?
+  recipeVersion   PhotoRecipeVersion? @relation(fields: [recipeVersionId], references: [id], onDelete: Cascade)
+  renderId        String?
+  render          PhotoRender?        @relation(fields: [renderId], references: [id], onDelete: Cascade)
   status         String          @default("QUEUED") // QUEUED | RUNNING | SUCCEEDED | FAILED
   attempts       Int             @default(0)
   maxAttempts    Int             @default(3)
@@ -351,6 +359,98 @@ model ProcessingJob {
 
   @@unique([kind, photoId])
   @@unique([kind, referenceId])
+  @@unique([kind, recipeVersionId])
+  @@unique([kind, renderId])
   @@index([status, runAfter])
+  @@index([projectId, status])
+}
+
+// Phase 4: non-destructive editing recipes. One PhotoRecipe per photo points
+// at its current version; every save creates a new immutable
+// PhotoRecipeVersion (the history). Each version renders to its own key,
+// {adminId}/{projectId}/edited-previews/{photoId}/v{version}.jpg, so an older
+// render can never replace a newer recipe's preview.
+model PhotoRecipe {
+  id             Int                  @id @default(autoincrement())
+  photoId        Int                  @unique
+  photo          ProjectPhoto         @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  projectId      Int
+  project        EditingProject       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  currentVersion Int                  @default(0)
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  versions       PhotoRecipeVersion[]
+
+  @@index([projectId])
+}
+
+model PhotoRecipeVersion {
+  id               Int             @id @default(autoincrement())
+  recipeId         Int
+  recipe           PhotoRecipe     @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  photoId          Int
+  projectId        Int
+  version          Int
+  recipeVersion    Int             // schema version of `params`
+  engineVersion    String          // engine the recipe targets, e.g. pruview-edit-1.0.0
+  params           Json            // validated, normalised adjustment parameters
+  createdById      Int?
+  createdAt        DateTime        @default(now())
+  renderStatus     String          @default("NOT_RENDERED") // NOT_RENDERED | QUEUED | PROCESSING | READY | FAILED | SUPERSEDED | EXPIRED
+  renderError      String?
+  editedPreviewKey String?         @unique
+  previewWidth     Int?
+  previewHeight    Int?
+  previewSizeBytes Int?
+  renderDurationMs Int?
+  renderedAt       DateTime?
+  renderMetrics    Json?
+  jobs             ProcessingJob[]
+  fullRenders      PhotoRender[]
+
+  @@unique([recipeId, version])
+  @@index([photoId, version])
+}
+
+// Phase 5: full-resolution renders. One row per (recipe version, output
+// settings) — requesting the same render again is idempotent. Each render
+// carries an immutable snapshot of the recipe it was made from and writes a
+// uniquely named object: {adminId}/{projectId}/edited/{photoId}/v{version}/{renderId}.jpg
+// "Current" = RENDERED and made from the photo's current recipe version;
+// renders of older versions are kept (no automatic deletion).
+model PhotoRender {
+  id              String             @id                  // render ID (UUID)
+  photoId         Int
+  photo           ProjectPhoto       @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  projectId       Int
+  project         EditingProject     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  recipeVersionId Int
+  recipeVersion   PhotoRecipeVersion @relation(fields: [recipeVersionId], references: [id], onDelete: Cascade)
+  version         Int                // recipe version number
+  engineVersion   String
+  recipeSnapshot  Json               // immutable copy of the recipe rendered
+  sourceKey       String
+  sourceSha256    String?            // SHA-256 of the original actually rendered
+  format          String             @default("JPEG")
+  jpegQuality     Int                @default(95)
+  colourProfile   String             @default("sRGB IEC61966-2.1")
+  status          String             @default("QUEUED") // QUEUED | RENDERING | OUTPUT_VALIDATING | RENDERED | RENDER_FAILED | SUPERSEDED
+  attempts        Int                @default(0)
+  outputKey       String             @unique
+  outputWidth     Int?
+  outputHeight    Int?
+  outputSizeBytes Int?
+  outputSha256    String?
+  durationMs      Int?
+  metrics         Json?
+  error           String?
+  createdById     Int?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  completedAt     DateTime?
+  jobs            ProcessingJob[]
+
+  @@unique([recipeVersionId, format, jpegQuality, colourProfile])
+  @@index([photoId, createdAt])
   @@index([projectId, status])
 }

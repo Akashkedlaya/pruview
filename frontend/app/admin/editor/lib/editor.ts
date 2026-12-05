@@ -281,6 +281,102 @@ export type EditorConfig = {
   maxPhotosPerProject: number
   maxReferences: number
   processingEnabled: boolean
+  editingEnabled?: boolean
+  editingDevTools?: boolean
+  fullRenderEnabled?: boolean
+  fullRenderJpegQuality?: number
+}
+
+// Phase 5 — full-resolution renders
+export type FullRenderStatus = 'QUEUED' | 'RENDERING' | 'OUTPUT_VALIDATING' | 'RENDERED' | 'RENDER_FAILED' | 'SUPERSEDED'
+
+export type FullRender = {
+  id: string
+  photoId: number
+  recipeVersion: number
+  format: string
+  jpegQuality: number
+  colourProfile: string
+  status: FullRenderStatus
+  attempts: number
+  width: number | null
+  height: number | null
+  sizeBytes: number | null
+  durationMs: number | null
+  error: string | null
+  createdAt: string
+  completedAt: string | null
+  current: boolean
+}
+
+export type RenderSummary = {
+  submitted: number
+  queued: number
+  rendering: number
+  rendered: number
+  failed: number
+  superseded: number
+  averageDurationMs: number | null
+  rendersPerMinute: number | null
+  etaSeconds: number | null
+}
+
+export const FULL_RENDER_LABELS: Record<FullRenderStatus, string> = {
+  QUEUED: 'Queued', RENDERING: 'Rendering…', OUTPUT_VALIDATING: 'Verifying output…',
+  RENDERED: 'Rendered', RENDER_FAILED: 'Failed', SUPERSEDED: 'Skipped (recipe changed)',
+}
+
+// Phase 4 — editing recipes (validated server-side; see processor/app/editing/recipe.py)
+export type RecipeParams = {
+  recipeVersion: number
+  engineVersion?: string | null
+  whiteBalance: { mode: 'as_shot' | 'custom'; temperature: number | null; tint: number }
+  light: { exposure: number; contrast: number; highlights: number; shadows: number; whites: number; blacks: number }
+  color: { vibrance: number; saturation: number }
+  presence: { texture: number; clarity: number; dehaze: number }
+  detail: { sharpness: number; luminanceNoiseReduction: number; colorNoiseReduction: number }
+  toneCurve: { master: [number, number][]; red: [number, number][]; green: [number, number][]; blue: [number, number][] }
+}
+
+export type RenderStatus = 'NOT_RENDERED' | 'QUEUED' | 'PROCESSING' | 'READY' | 'FAILED' | 'SUPERSEDED' | 'EXPIRED'
+
+export type RecipeVersion = {
+  id: number
+  version: number
+  engineVersion: string
+  params: RecipeParams
+  createdAt: string
+  renderStatus: RenderStatus
+  renderError: string | null
+  previewWidth: number | null
+  previewHeight: number | null
+  renderDurationMs: number | null
+}
+
+export type RecipeState = {
+  photoId: number
+  currentVersion: number
+  current: RecipeVersion | null
+  params: RecipeParams
+  neutral: RecipeParams
+  engineVersion: string
+}
+
+// Lists the adjustments that differ from neutral, e.g. ["Exposure +0.7", "Shadows +40"].
+export function describeRecipe(p: RecipeParams, neutral: RecipeParams): string[] {
+  const out: string[] = []
+  const label = (k: string) => k.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase())
+  for (const group of ['light', 'color', 'presence', 'detail'] as const) {
+    for (const [k, v] of Object.entries(p[group]) as [string, number][]) {
+      const n = (neutral[group] as Record<string, number>)[k]
+      if (v !== n) out.push(`${label(k)} ${v > 0 ? '+' : ''}${v}${k === 'exposure' ? ' EV' : ''}`)
+    }
+  }
+  if (p.whiteBalance.mode === 'custom') out.push(`White balance ${p.whiteBalance.temperature} K, tint ${p.whiteBalance.tint}`)
+  for (const c of ['master', 'red', 'green', 'blue'] as const) {
+    if (JSON.stringify(p.toneCurve[c]) !== JSON.stringify(neutral.toneCurve[c])) out.push(`${label(c)} curve (${p.toneCurve[c].length} points)`)
+  }
+  return out
 }
 
 // "2025:05:05 17:15:08" (camera local time) → "5 May 2025, 5:15 pm"
