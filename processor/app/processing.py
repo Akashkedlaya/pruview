@@ -148,16 +148,26 @@ def run_edit_job(job: EditJob, settings: Settings) -> dict:
     metrics: dict = {}
     t_total = time.perf_counter()
     os.makedirs(settings.tmp_dir, exist_ok=True)
+    from .editing.cache import Cache
+    cache = Cache(settings)
     with tempfile.TemporaryDirectory(dir=settings.tmp_dir, prefix=f"job-{job.job_id}-") as tmp:
-        local, size = _fetch(s3, settings, job.source_key, ext, tmp, metrics)
-        t = time.perf_counter()
-        if ext in decode.RAW_EXTENSIONS:
-            src = source.load_raw(local, recipe.whiteBalance, settings.half_size, settings.max_pixels, settings.preview_max_edge)
-        elif ext in decode.RASTER_EXTENSIONS:
-            src = source.load_raster(local, recipe.whiteBalance, settings.max_pixels, settings.preview_max_edge)
+        if cache.enabled:
+            # Phase 6: the same intermediate the interactive workspace renders
+            # from (cached original + decode), so the persisted preview is
+            # identical to the workspace's final preview and usually skips decoding.
+            from .editing.interactive import exact_linear
+            linear, info = exact_linear(cache, lambda: s3, settings, job.source_key, ext, recipe.whiteBalance, metrics)
+            src = source.Source(linear, info.get("kind", "raw"), info)
         else:
-            raise errors.ProcessingError(errors.UNSUPPORTED_FORMAT, f".{ext} files aren't supported.")
-        metrics["decodeMs"] = _ms(t)
+            local, size = _fetch(s3, settings, job.source_key, ext, tmp, metrics)
+            t = time.perf_counter()
+            if ext in decode.RAW_EXTENSIONS:
+                src = source.load_raw(local, recipe.whiteBalance, settings.half_size, settings.max_pixels, settings.preview_max_edge)
+            elif ext in decode.RASTER_EXTENSIONS:
+                src = source.load_raster(local, recipe.whiteBalance, settings.max_pixels, settings.preview_max_edge)
+            else:
+                raise errors.ProcessingError(errors.UNSUPPORTED_FORMAT, f".{ext} files aren't supported.")
+            metrics["decodeMs"] = _ms(t)
         t = time.perf_counter()
         rgb, stages = pipeline.render(src.linear, recipe)
         del src.linear
@@ -174,7 +184,7 @@ def run_edit_job(job: EditJob, settings: Settings) -> dict:
     usage = resource.getrusage(resource.RUSAGE_SELF)
     metrics["cpuMs"] = int((usage.ru_utime + usage.ru_stime) * 1000)
     metrics["peakRssMb"] = peak_rss_mb()
-    info = {k: (float(v) if hasattr(v, "item") else v) for k, v in src.info.items() if k != "asShot"}
+    info = {k: (float(v) if hasattr(v, "item") else v) for k, v in src.info.items() if k not in ("asShot", "camMatrix", "mul", "shotMul")}
     as_shot = src.info.get("asShot")
     if as_shot:
         info["asShot"] = {k: float(v) for k, v in as_shot.items()}
@@ -279,6 +289,9 @@ def _child(kind: str, payload: dict, settings: Settings, conn) -> None:
             result = run_edit_job(EditJob(**payload), settings)
         elif kind == "full":
             result = run_full_render_job(FullRenderJob(**payload), settings)
+        elif kind == "interactive":
+            from .editing.interactive import InteractiveJob, run_interactive
+            result = run_interactive(InteractiveJob(**payload), settings)
         else:
             result = run_reference_job(ReferenceJob(**payload), settings)
         conn.send({"ok": True, "result": result})
@@ -296,19 +309,31 @@ _CTX = mp.get_context("forkserver")
 # Import heavy modules once in the (single-threaded) fork server; every job
 # is still a brand-new process whose memory is freed when it exits.
 _CTX.set_forkserver_preload(["app.processing", "app.decode", "app.metadata", "app.preview", "app.storage", "app.editing.pipeline", "app.editing.fullres", "app.editing.output",
-                             "app.editing.source", "numpy", "rawpy", "cv2", "PIL.Image", "boto3"])
+                             "app.editing.source", "app.editing.interactive", "app.editing.cache", "numpy", "rawpy", "cv2", "PIL.Image", "boto3"])
 
 
-def run_isolated(kind: str, payload: dict, settings: Settings) -> dict:
+def run_isolated(kind: str, payload: dict, settings: Settings, cancel=None) -> dict:
     """Runs a job in a child process with a hard timeout. Raises
-    ProcessingError on failure."""
-    timeout_s = settings.full_timeout_s if kind == "full" else settings.job_timeout_s
+    ProcessingError on failure. `cancel` (a threading.Event) stops the child
+    early — used when the caller of an interactive preview has gone away."""
+    timeout_s = {"full": settings.full_timeout_s, "interactive": settings.interactive_timeout_s}.get(kind, settings.job_timeout_s)
     parent, child = _CTX.Pipe(duplex=False)
     proc = _CTX.Process(target=_child, args=(kind, payload, settings, child), daemon=True)
     proc.start()
     child.close()
     try:
-        if parent.poll(timeout_s):
+        deadline = time.monotonic() + timeout_s
+        ready = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if parent.poll(min(0.05, remaining) if cancel is not None else remaining):
+                ready = True
+                break
+            if cancel is not None and cancel.is_set():
+                raise errors.ProcessingError(errors.CANCELLED, "Cancelled: a newer preview was requested.", retryable=False)
+        if ready:
             msg = parent.recv()
             proc.join(10)
             if msg["ok"]:

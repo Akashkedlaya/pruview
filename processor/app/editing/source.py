@@ -130,6 +130,13 @@ def decode_raw_u16(path: str, wb: WhiteBalance, half_size: bool, max_pixels: int
             info = {"flip": int(sizes.flip), "decoder": f"LibRaw {decode.LIBRAW_VERSION}", "wbMethod": "as_shot"}
             if matrix is not None and shot is not None:
                 info["asShot"] = whitebalance.estimate_temperature(matrix, shot)
+            # Sensor clipping (photosites at the camera's white level), measured
+            # on the RAW data itself — distinct from clipping in the rendered output.
+            info["sensorClippedPct"] = sensor_clipped_pct(raw)
+            if matrix is not None:
+                info["camMatrix"] = [[float(v) for v in row] for row in matrix]
+            if shot is not None:
+                info["shotMul"] = [float(v) for v in shot]
 
             post = dict(output_color=rawpy.ColorSpace.sRGB, output_bps=16, gamma=(1, 1), no_auto_bright=True,
                         half_size=half_size, demosaic_algorithm=None if half_size else rawpy.DemosaicAlgorithm.AHD)
@@ -139,6 +146,7 @@ def decode_raw_u16(path: str, wb: WhiteBalance, half_size: bool, max_pixels: int
                     mul = whitebalance.multipliers_for(matrix, wb.temperature, wb.tint)
                     post["user_wb"] = [float(mul[0]), 1.0, float(mul[2]), 1.0]
                     info["wbMethod"] = "camera_matrix"
+                    info["mul"] = [float(v) for v in mul]
                 else:
                     # No camera colour data: adapt the as-shot rendering instead (approximate).
                     post["use_camera_wb"] = True
@@ -146,6 +154,8 @@ def decode_raw_u16(path: str, wb: WhiteBalance, half_size: bool, max_pixels: int
                     info["wbMethod"] = "adaptation_fallback"
             else:
                 post["use_camera_wb"] = True
+                if shot is not None:
+                    info["mul"] = [float(v) for v in shot]
             rgb16 = raw.postprocess(**post)
     except errors.ProcessingError:
         raise
@@ -162,6 +172,19 @@ def decode_raw_u16(path: str, wb: WhiteBalance, half_size: bool, max_pixels: int
     h, w = rgb16.shape[:2]
     info.update(width=w * (2 if half_size else 1), height=h * (2 if half_size else 1), baselineGain=round(gain, 4))
     return rgb16, gain, adapt, info
+
+
+def sensor_clipped_pct(raw) -> float | None:
+    """Percentage of visible photosites at (or within 0.5% of) the sensor's
+    white level, ignoring the black level. None if LibRaw has no white level."""
+    try:
+        white = int(raw.white_level)
+        data = raw.raw_image_visible
+    except Exception:  # noqa: BLE001 — some decoders expose no raw buffer
+        return None
+    if white <= 0 or data is None or data.size == 0:
+        return None
+    return round(float(np.count_nonzero(data >= int(white * 0.995))) * 100.0 / data.size, 3)
 
 
 def load_raster(path: str, wb: WhiteBalance, max_pixels: int, max_edge: int) -> Source:

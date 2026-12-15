@@ -91,4 +91,72 @@ function validateRecipe(input) {
 
 function neutralRecipe() { return JSON.parse(JSON.stringify(NEUTRAL)) }
 
-module.exports = { validateRecipe, neutralRecipe, RECIPE_VERSION, ENGINE_VERSION }
+// ── Phase 6: UI schema (single source of truth for the workspace controls) ──
+// Ranges come from RANGES above (the same table validation uses); only
+// presentation (labels, step, unit) is added here. The workspace renders
+// its sliders from this, so frontend and backend can't disagree.
+const PRESENTATION = {
+  light: { label: 'Light', fields: {
+    exposure: { label: 'Exposure', step: 0.05, unit: 'EV', decimals: 2 },
+    contrast: { label: 'Contrast', step: 1 }, highlights: { label: 'Highlights', step: 1 }, shadows: { label: 'Shadows', step: 1 },
+    whites: { label: 'Whites', step: 1 }, blacks: { label: 'Blacks', step: 1 } } },
+  color: { label: 'Colour', fields: { vibrance: { label: 'Vibrance', step: 1 }, saturation: { label: 'Saturation', step: 1 } } },
+  presence: { label: 'Presence', fields: { texture: { label: 'Texture', step: 1 }, clarity: { label: 'Clarity', step: 1 }, dehaze: { label: 'Dehaze', step: 1 } } },
+  detail: { label: 'Detail', fields: {
+    sharpness: { label: 'Sharpness', step: 1 }, luminanceNoiseReduction: { label: 'Noise reduction', step: 1 },
+    colorNoiseReduction: { label: 'Colour noise reduction', step: 1 } } },
+}
+
+const COPY_GROUPS = ['whiteBalance', 'light', 'color', 'presence', 'detail', 'toneCurve']
+const GROUP_LABELS = { whiteBalance: 'White balance', light: 'Light', color: 'Colour', presence: 'Presence', detail: 'Detail', toneCurve: 'Tone curve' }
+
+function uiSchema() {
+  return {
+    recipeVersion: RECIPE_VERSION, engineVersion: ENGINE_VERSION,
+    groups: Object.entries(RANGES).map(([key, fields]) => ({
+      key, label: PRESENTATION[key].label,
+      controls: Object.entries(fields).map(([k, [min, max]]) => ({
+        key: k, min, max, default: NEUTRAL[key][k], decimals: 0, ...PRESENTATION[key].fields[k],
+      })),
+    })),
+    whiteBalance: {
+      modes: ['as_shot', 'custom'],
+      temperature: { label: 'Temperature', min: 2000, max: 12000, step: 50, unit: 'K' },
+      tint: { label: 'Tint', min: -100, max: 100, step: 1 },
+    },
+    toneCurve: { channels: ['master', 'red', 'green', 'blue'], minPoints: 2, maxPoints: 16, identity: IDENTITY },
+    copyGroups: COPY_GROUPS.map(key => ({ key, label: GROUP_LABELS[key] })),
+  }
+}
+
+// Copies the chosen groups of `source` onto `target` (both validated recipes).
+// White balance is stored as temperature/tint, never as camera multipliers,
+// and each camera's own colour matrix turns it into multipliers at render
+// time — so it transfers between RAW cameras. RAW ↔ JPEG/PNG white balance
+// mean different things (sensor vs. chromatic adaptation), so it is skipped.
+function mergeGroups(target, source, groups, { sourceKind, targetKind, sameCamera = true } = {}) {
+  const out = JSON.parse(JSON.stringify(target))
+  const applied = [], skipped = [], notes = []
+  for (const g of groups) {
+    if (!COPY_GROUPS.includes(g)) { skipped.push({ group: g, reason: 'Unknown adjustment group.' }); continue }
+    if (g === 'whiteBalance' && sourceKind !== targetKind && source.whiteBalance.mode === 'custom') {
+      skipped.push({ group: g, reason: 'White balance is not copied between RAW and JPEG/PNG photos.' })
+      continue
+    }
+    out[g] = JSON.parse(JSON.stringify(source[g]))
+    applied.push(g)
+    if (g === 'whiteBalance' && source.whiteBalance.mode === 'custom' && !sameCamera) {
+      notes.push('White balance was copied as temperature/tint and converted with this camera\'s own colour data, so it can look slightly different.')
+    }
+  }
+  return { params: out, applied, skipped, notes }
+}
+
+function cleanLabel(value) {
+  if (value == null) return null
+  if (typeof value !== 'string') return null
+  const s = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
+  return s || null
+}
+
+module.exports = { validateRecipe, neutralRecipe, uiSchema, mergeGroups, cleanLabel, COPY_GROUPS, GROUP_LABELS, RECIPE_VERSION, ENGINE_VERSION }

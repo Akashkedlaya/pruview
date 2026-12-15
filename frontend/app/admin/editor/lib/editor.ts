@@ -285,6 +285,7 @@ export type EditorConfig = {
   editingDevTools?: boolean
   fullRenderEnabled?: boolean
   fullRenderJpegQuality?: number
+  workspaceEnabled?: boolean
 }
 
 // Phase 5 — full-resolution renders

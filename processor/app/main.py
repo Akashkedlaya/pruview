@@ -4,6 +4,9 @@
   GET  /readyz                      readiness: config, decoder, exiftool, temp dir
   POST /v1/jobs/photo-preview       decode RAW/JPEG/PNG → JPEG preview in S3 + metadata
   POST /v1/jobs/reference-validate  verify a reference image decodes + metadata
+  POST /v1/jobs/photo-edit          edited 2048 px preview → S3 (Phase 4)
+  POST /v1/jobs/photo-render        full-resolution JPEG → S3 (Phase 5)
+  POST /v1/interactive/render       workspace preview, returned inline (Phase 6)
 
 Job endpoints require an HMAC signature from the Node.js backend (see
 security.py). The service has no database access and makes no
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import os
 import re
 import shutil
@@ -163,14 +167,28 @@ _full_slots = asyncio.Semaphore(_settings.full_concurrency)
 
 
 def _memory_headroom_bytes() -> int | None:
-    """Free memory under this container's cgroup limit (None if unlimited/unknown)."""
+    """Free memory under this container's cgroup limit (None if unlimited/unknown).
+    Uses current usage minus clean page cache: the Phase 6 disk cache's file
+    pages are charged to the cgroup but the kernel reclaims them on demand
+    (before any OOM kill), so they must not block admission."""
     try:
         with open("/sys/fs/cgroup/memory.max") as fh:
             raw = fh.read().strip()
         if raw == "max":
             return None
         with open("/sys/fs/cgroup/memory.current") as fh:
-            return int(raw) - int(fh.read().strip())
+            current = int(fh.read().strip())
+        stat = {}
+        try:
+            with open("/sys/fs/cgroup/memory.stat") as fh:
+                for line in fh:
+                    k, _, v = line.partition(" ")
+                    stat[k] = int(v)
+        except (OSError, ValueError):
+            pass
+        # Clean page cache (both LRU lists) is reclaimable; dirty/writeback isn't yet.
+        reclaimable = stat.get("inactive_file", 0) + stat.get("active_file", 0) - stat.get("file_dirty", 0) - stat.get("file_writeback", 0)
+        return int(raw) - max(0, current - max(0, reclaimable))
     except (OSError, ValueError):
         return None
 
@@ -218,3 +236,80 @@ async def reference_validate(request: Request):
         return _error(400, errors.INVALID_REQUEST, "jobId, sourceKey and extension are required.")
     return await _run("reference", {"job_id": job_id, "source_key": src, "extension": ext}, job_id)
 
+
+
+_interactive_slots = asyncio.Semaphore(_settings.interactive_concurrency)
+
+
+@app.post("/v1/interactive/render")
+async def interactive_render(request: Request):
+    """Workspace preview: {requestId, sourceKey, extension, recipe, mode: final|draft,
+    longEdge?, quality?} → JPEG (base64) + histogram, nothing written to S3.
+    Own small pool (never takes job slots); a short queue wait, then BUSY;
+    if the backend drops the request (a newer preview superseded it) the
+    child process is killed instead of finishing obsolete work."""
+    from pydantic import ValidationError
+    from .editing.recipe import Recipe
+
+    data = await _authenticated_json(request)
+    if isinstance(data, JSONResponse):
+        return data
+    s = settings()
+    req_id, src, ext, recipe = (data.get(k) for k in ("requestId", "sourceKey", "extension", "recipe"))
+    mode = data.get("mode", "final")
+    edge = data.get("longEdge", s.preview_max_edge if mode == "final" else 1024)
+    quality = data.get("quality", 85 if mode == "final" else 80)
+    if not (isinstance(req_id, str) and JOB_ID.match(req_id) and isinstance(ext, str) and EXT.match(ext)
+            and isinstance(src, str) and isinstance(recipe, dict) and mode in ("final", "draft")
+            and isinstance(edge, int) and 256 <= edge <= 8192 and isinstance(quality, int) and 40 <= quality <= 95):
+        return _error(400, errors.INVALID_REQUEST, "requestId, sourceKey, extension, recipe, mode (final|draft), longEdge (256–8192) and quality (40–95) are required.")
+    try:
+        normalised = Recipe.model_validate(recipe).model_dump(mode="json")
+    except ValidationError as err:
+        detail = "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'recipe'}: {e['msg']}" for e in err.errors()[:5])
+        return _error(400, "INVALID_RECIPE", f"Invalid recipe — {detail}")
+    headroom = _memory_headroom_bytes()
+    if headroom is not None and s.interactive_mem_mb * 1048576 > headroom:
+        return _error(503, "BUSY", f"Not enough free memory for a preview right now ({headroom // 1048576} MB free).", retryable=True)
+    try:
+        await asyncio.wait_for(_interactive_slots.acquire(), timeout=s.interactive_queue_s)
+    except asyncio.TimeoutError:
+        return _error(503, "BUSY", "The preview renderer is busy.", retryable=True)
+    if await request.is_disconnected():
+        _interactive_slots.release()
+        return _error(409, errors.CANCELLED, "Cancelled before rendering.")
+    payload = {"job_id": req_id, "source_key": src, "extension": ext, "recipe": normalised,
+               "mode": mode, "long_edge": edge, "quality": quality}
+    cancel = threading.Event()
+    started = time.perf_counter()
+    _stats["inFlight"] += 1
+    try:
+        task = asyncio.ensure_future(asyncio.to_thread(processing.run_isolated, "interactive", payload, s, cancel))
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.1)
+            if not task.done() and await request.is_disconnected():
+                cancel.set()
+        result = task.result()
+        logs.info(log, "interactive render", requestId=req_id, mode=mode, ms=int((time.perf_counter() - started) * 1000),
+                  cache=result["metrics"].get("linearCache"), editMs=result["metrics"].get("editMs"))
+        return {"status": "ok", **result}
+    except errors.ProcessingError as err:
+        if err.code != errors.CANCELLED:
+            logs.warning(log, "interactive render failed", requestId=req_id, code=err.code)
+        status = 409 if err.code == errors.CANCELLED else 400 if err.code == errors.INVALID_REQUEST else 422
+        return _error(status, err.code, err.message, err.retryable)
+    finally:
+        _stats["inFlight"] -= 1
+        _interactive_slots.release()
+
+
+@app.get("/v1/cache")
+async def cache_stats(request: Request):
+    """Cache usage (signed GET with an empty body), for measurements and ops."""
+    data = await _authenticated_json(request)
+    if isinstance(data, JSONResponse):
+        return data
+    from .editing.cache import Cache
+    c = Cache(settings())
+    entries = c.entries()
+    return {"enabled": c.enabled, "maxBytes": c.max_bytes, "ttlSeconds": c.ttl, "usedBytes": sum(e[1] for e in entries), "entries": len(entries)}

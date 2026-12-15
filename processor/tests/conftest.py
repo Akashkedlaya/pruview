@@ -44,7 +44,7 @@ def settings(tmp_path, s3_endpoint):
     base = load()
     return dataclasses.replace(
         base, shared_secret="test-secret", bucket=BUCKET, endpoint_url=s3_endpoint,
-        tmp_dir=str(tmp_path / "work"), job_timeout_s=120,
+        tmp_dir=str(tmp_path / "work"), job_timeout_s=120, cache_dir=str(tmp_path / "cache"),
     )
 
 

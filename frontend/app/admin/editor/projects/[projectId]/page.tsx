@@ -235,6 +235,15 @@ export default function EditorProjectPage({ params }: { params: Promise<{ projec
         </ul>
       </section>
 
+      {config?.workspaceEnabled && project.summary.uploadedCount > 0 && (
+        <section className="mb-6 rounded-xl border border-[var(--pv-border)] bg-[var(--pv-card)] p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-[var(--pv-text)]">Editing workspace</p>
+            <p className="text-xs text-[var(--pv-muted)]">Adjust photos with live engine previews, compare before/after, review and approve.</p>
+          </div>
+          <Link href={`/admin/editor/projects/${project.id}/edit`} className="px-4 py-2 text-sm font-semibold rounded-lg bg-[var(--pv-accent)] text-[var(--pv-accent-on)]">Open workspace</Link>
+        </section>
+      )}
       {project.summary.uploadedCount > 0 && (
         <PreviewsSection projectId={project.id} photos={project.photos} processingEnabled={!!config?.processingEnabled}
           editing={{ enabled: !!config?.editingEnabled, devTools: !!config?.editingDevTools, fullRender: !!config?.fullRenderEnabled }} />

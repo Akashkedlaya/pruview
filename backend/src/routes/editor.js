@@ -21,6 +21,7 @@ const { matchesExtension } = require('../lib/editor/fileSignature')
 const { deriveProjectStatus, missingRequiredCategories } = require('../lib/editor/status')
 const jobs = require('../lib/editor/jobs')
 const recipes = require('../lib/editor/recipe')
+const processor = require('../lib/editor/processorClient')
 
 const router = express.Router()
 // Registering a few thousand photos in one request needs more than the
@@ -254,7 +255,14 @@ router.get('/config', (req, res) => {
     editingDevTools: c.processingEnabled && c.editingEnabled && c.editingDevTools,
     fullRenderEnabled: c.processingEnabled && c.editingEnabled && c.fullRenderEnabled,
     fullRenderJpegQuality: c.fullRenderJpegQuality,
+    workspaceEnabled: c.processingEnabled && c.editingEnabled && c.workspaceEnabled,
   })
+})
+
+// GET /api/editor/recipe-schema — adjustment ranges/defaults/labels for the
+// workspace controls (generated from the same table that validates recipes).
+router.get('/recipe-schema', (req, res) => {
+  res.json({ schema: recipes.uiSchema(), neutral: recipes.neutralRecipe() })
 })
 
 router.use((req, res, next) => storage.isConfigured()
@@ -667,6 +675,7 @@ const versionJson = v => v && ({
   createdAt: v.createdAt, renderStatus: v.renderStatus, renderError: v.renderError,
   previewWidth: v.previewWidth, previewHeight: v.previewHeight, previewSizeBytes: v.previewSizeBytes,
   renderDurationMs: v.renderDurationMs, renderedAt: v.renderedAt,
+  label: v.label ?? null, source: v.source ?? null, restoredFrom: v.restoredFrom ?? null, createdById: v.createdById ?? null,
 })
 
 async function loadEditablePhoto(req) {
@@ -689,7 +698,7 @@ function parseBaseVersion(value) {
 
 // Saves params as the next version, if nobody saved since baseVersion
 // (optimistic concurrency: a stale save gets 409 instead of overwriting).
-async function saveVersion({ project, photo, params, baseVersion, userId }) {
+async function saveVersion({ project, photo, params, baseVersion, userId, label = null, source = 'api', restoredFrom = null }) {
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`
       INSERT INTO "PhotoRecipe" ("photoId", "projectId", "currentVersion", "updatedAt")
@@ -701,9 +710,16 @@ async function saveVersion({ project, photo, params, baseVersion, userId }) {
     const next = r.currentVersion + 1
     const v = await tx.photoRecipeVersion.create({
       data: { recipeId: r.id, photoId: photo.id, projectId: project.id, version: next, recipeVersion: recipes.RECIPE_VERSION,
-              engineVersion: recipes.ENGINE_VERSION, params, createdById: userId },
+              engineVersion: recipes.ENGINE_VERSION, params, createdById: userId, label: recipes.cleanLabel(label), source, restoredFrom },
     })
     await tx.photoRecipe.update({ where: { id: r.id }, data: { currentVersion: next } })
+    // An approval belongs to one recipe version: editing again needs fresh approval.
+    const [rv] = await tx.$queryRaw`SELECT "reviewStatus", "reviewedVersion" FROM "PhotoRecipe" WHERE id = ${r.id}`
+    if (rv.reviewStatus === 'APPROVED') {
+      await tx.photoRecipe.update({ where: { id: r.id }, data: { reviewStatus: 'NOT_REVIEWED' } })
+      await tx.photoReview.create({ data: { photoId: photo.id, projectId: project.id, recipeVersionId: v.id, version: next, status: 'NOT_REVIEWED',
+        note: `Edited after approval of v${rv.reviewedVersion} — needs fresh approval.`, createdById: userId } })
+    }
     return v
   })
 }
@@ -726,7 +742,8 @@ router.put('/projects/:projectId/photos/:photoId/recipe', h(async (req, res) => 
   const baseVersion = parseBaseVersion(req.body?.baseVersion)
   const result = recipes.validateRecipe(req.body?.params)
   if (!result.ok) throw new HttpError(400, 'Invalid editing recipe.', { errors: result.errors })
-  const v = await saveVersion({ project, photo, params: result.recipe, baseVersion, userId: req.user.id })
+  const source = ['workspace', 'undo', 'redo'].includes(req.body?.source) ? req.body.source : 'api'
+  const v = await saveVersion({ project, photo, params: result.recipe, baseVersion, userId: req.user.id, label: req.body?.label, source })
   if (req.query.render === 'true') await jobs.enqueueRender(project.id, v.id)
   res.status(201).json({ current: versionJson(await prisma.photoRecipeVersion.findUnique({ where: { id: v.id } })) })
 }))
@@ -735,7 +752,9 @@ router.put('/projects/:projectId/photos/:photoId/recipe', h(async (req, res) => 
 router.post('/projects/:projectId/photos/:photoId/recipe/reset', h(async (req, res) => {
   requireEditing()
   const { project, photo } = await loadEditablePhoto(req)
-  const v = await saveVersion({ project, photo, params: recipes.neutralRecipe(), baseVersion: parseBaseVersion(req.body?.baseVersion), userId: req.user.id })
+  const v = await saveVersion({ project, photo, params: recipes.neutralRecipe(), baseVersion: parseBaseVersion(req.body?.baseVersion), userId: req.user.id,
+    label: req.body?.label || 'Reset all adjustments', source: 'reset' })
+  if (req.query.render === 'true') await jobs.enqueueRender(project.id, v.id)
   res.status(201).json({ current: versionJson(v) })
 }))
 
@@ -918,6 +937,265 @@ router.get('/projects/:projectId/renders/:renderId/url', h(async (req, res) => {
   const photo = await prisma.projectPhoto.findUnique({ where: { id: r.photoId }, select: { originalFilename: true } })
   const name = photo.originalFilename.replace(/\.[^.]+$/, '') + `-v${r.version}.jpg`
   res.json({ url: await storage.presignGet(r.outputKey, name, req.query.download === 'true' ? 'attachment' : 'inline'), expiresIn: C.load().previewTtlSeconds })
+}))
+
+// ── Phase 6: editing workspace ──────────────────────────────────────
+//
+// Undo/redo model: the workspace keeps a per-photo undo stack in the
+// browser. Undo/redo never delete anything here — they save the restored
+// parameters as a NEW version (source 'undo'/'redo'), exactly like
+// restoring from the history panel (source 'restore'). History is
+// append-only; every version, approval and render stays traceable.
+
+function requireWorkspace() {
+  const c = C.load()
+  if (!(c.processingEnabled && c.editingEnabled && c.workspaceEnabled)) throw new HttpError(409, 'The editing workspace is not switched on yet.')
+}
+
+const REVIEW_STATUSES = ['NOT_REVIEWED', 'NEEDS_CHANGES', 'APPROVED']
+const WORKSPACE_FILTERS = {
+  all: Prisma.sql`TRUE`,
+  unedited: Prisma.sql`NOT s.edited`,
+  edited: Prisma.sql`s.edited`,
+  approved: Prisma.sql`s."reviewStatus" = 'APPROVED'`,
+  needs_changes: Prisma.sql`s."reviewStatus" = 'NEEDS_CHANGES'`,
+  failed: Prisma.sql`s."processingStatus" = 'PROCESSING_FAILED'`,
+}
+
+// One row per uploaded photo with its editing/review/render state. An
+// approval only counts while it names the current version.
+function workspaceRows(projectId) {
+  const neutral = JSON.stringify(recipes.neutralRecipe())
+  return Prisma.sql`
+    SELECT p.id, p."originalFilename", p.extension, p."processingStatus", p."processingError", p."previewWidth", p."previewHeight",
+           COALESCE(r."currentVersion", 0) AS "currentVersion",
+           (rv.params IS NOT NULL AND rv.params <> ${neutral}::jsonb) AS edited,
+           rv."renderStatus" AS "editRenderStatus",
+           CASE WHEN r."reviewStatus" = 'APPROVED' AND r."reviewedVersion" IS DISTINCT FROM r."currentVersion" THEN 'NOT_REVIEWED'
+                ELSE COALESCE(r."reviewStatus", 'NOT_REVIEWED') END AS "reviewStatus",
+           fr.status AS "fullRenderStatus"
+    FROM "ProjectPhoto" p
+    LEFT JOIN "PhotoRecipe" r ON r."photoId" = p.id
+    LEFT JOIN "PhotoRecipeVersion" rv ON rv."recipeId" = r.id AND rv.version = r."currentVersion"
+    LEFT JOIN LATERAL (SELECT x.status FROM "PhotoRender" x WHERE x."recipeVersionId" = rv.id ORDER BY x."createdAt" DESC LIMIT 1) fr ON TRUE
+    WHERE p."projectId" = ${projectId} AND p.status = 'UPLOADED'`
+}
+
+// GET .../workspace?filter=all&offset=0&limit=200[&around=photoId]
+// Paged filmstrip data + per-filter counts. `around` returns the page that
+// contains that photo (and its index), so a deep link opens in place.
+router.get('/projects/:projectId/workspace', h(async (req, res) => {
+  requireWorkspace()
+  const project = await loadProject(req)
+  const filter = WORKSPACE_FILTERS[req.query.filter] ? String(req.query.filter) : 'all'
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500)
+  let offset = Math.max(parseInt(req.query.offset, 10) || 0, 0)
+  const rows = workspaceRows(project.id)
+  const where = WORKSPACE_FILTERS[filter]
+  let index = null
+  if (req.query.around !== undefined) {
+    const around = id(req.query.around)
+    const [hit] = await prisma.$queryRaw`
+      SELECT (SELECT COUNT(*)::int FROM (${rows}) s WHERE ${where} AND s.id < ${around}) AS idx,
+             EXISTS (SELECT 1 FROM (${rows}) s WHERE ${where} AND s.id = ${around}) AS present`
+    if (hit.present) { index = hit.idx; offset = Math.floor(hit.idx / limit) * limit }
+  }
+  const [photos, [counts]] = await Promise.all([
+    prisma.$queryRaw`SELECT * FROM (${rows}) s WHERE ${where} ORDER BY s.id OFFSET ${offset} LIMIT ${limit}`,
+    prisma.$queryRaw`
+      SELECT COUNT(*)::int AS "all",
+             COUNT(*) FILTER (WHERE NOT s.edited)::int AS unedited,
+             COUNT(*) FILTER (WHERE s.edited)::int AS edited,
+             COUNT(*) FILTER (WHERE s."reviewStatus" = 'APPROVED')::int AS approved,
+             COUNT(*) FILTER (WHERE s."reviewStatus" = 'NEEDS_CHANGES')::int AS needs_changes,
+             COUNT(*) FILTER (WHERE s."processingStatus" = 'PROCESSING_FAILED')::int AS failed
+      FROM (${rows}) s`,
+  ])
+  res.json({
+    project: { id: project.id, name: project.name },
+    filter, offset, limit, index, total: counts[filter], counts,
+    photos: photos.map(p => ({ ...p, edited: !!p.edited })),
+  })
+}))
+
+async function reviewState(photoId, currentVersionNumber) {
+  const r = await prisma.photoRecipe.findUnique({ where: { photoId } })
+  const history = await prisma.photoReview.findMany({ where: { photoId }, orderBy: { createdAt: 'desc' }, take: 50 })
+  let status = r?.reviewStatus || 'NOT_REVIEWED'
+  if (status === 'APPROVED' && r.reviewedVersion !== currentVersionNumber) status = 'NOT_REVIEWED'
+  let approvedRender = null
+  if (status === 'APPROVED') {
+    approvedRender = await prisma.photoRender.findFirst({
+      where: { photoId, version: r.reviewedVersion, status: 'RENDERED', outputSha256: { not: null } }, orderBy: { createdAt: 'desc' },
+    })
+  }
+  return {
+    status, reviewedVersion: r?.reviewedVersion ?? null, note: r?.reviewNote ?? null, reviewedAt: r?.reviewedAt ?? null,
+    // Delivery-ready = approved recipe AND a validated full-resolution output of exactly that version.
+    deliveryReady: !!approvedRender,
+    approvedRenderId: approvedRender?.id ?? null,
+    history: history.map(x => ({ id: x.id, version: x.version, status: x.status, note: x.note, createdAt: x.createdAt, createdById: x.createdById })),
+  }
+}
+
+// GET .../photos/:photoId/workspace — everything the workspace needs for one photo.
+router.get('/projects/:projectId/photos/:photoId/workspace', h(async (req, res) => {
+  requireWorkspace()
+  const { project, photo } = await loadEditablePhoto(req)
+  const { version } = await currentVersion(photo.id)
+  const cur = version?.version ?? 0
+  const [versions, renders, review] = await Promise.all([
+    prisma.photoRecipeVersion.findMany({ where: { photoId: photo.id }, orderBy: { version: 'desc' }, take: 100 }),
+    prisma.photoRender.findMany({ where: { photoId: photo.id }, orderBy: { createdAt: 'desc' }, take: 20 }),
+    reviewState(photo.id, cur),
+  ])
+  const sourceInfo = versions.find(v => v.renderMetrics?.source)?.renderMetrics.source ?? null
+  const base = photo.originalFilename.replace(/\.[^.]+$/, '')
+  const [baselineUrl, editedUrl] = await Promise.all([
+    photo.previewKey && photo.processingStatus === 'PREVIEW_READY' ? storage.presignGet(photo.previewKey, `${base}-preview.jpg`) : null,
+    version?.renderStatus === 'READY' && version.editedPreviewKey ? storage.presignGet(version.editedPreviewKey, `${base}-edit-v${cur}.jpg`) : null,
+  ])
+  res.json({
+    project: { id: project.id, name: project.name },
+    photo: { ...photoJson(photo), metadata: photo.photoMetadata || null, kind: C.RAW_EXTENSIONS.includes(photo.extension) ? 'raw' : 'raster' },
+    recipe: { currentVersion: cur, current: versionJson(version), params: version?.params ?? recipes.neutralRecipe(), neutral: recipes.neutralRecipe(), engineVersion: recipes.ENGINE_VERSION },
+    history: versions.map(versionJson),
+    renders: renders.map(r => renderJson(r, cur)),
+    review,
+    sourceInfo,
+    urls: { baseline: baselineUrl, edited: editedUrl, expiresIn: C.load().previewTtlSeconds },
+  })
+}))
+
+// POST .../photos/:photoId/interactive-preview — { params, mode: 'draft'|'final' }
+// Renders with the real engine from the processor's cached intermediate
+// and returns the JPEG inline (nothing stored). Latest wins: a newer
+// request for the same photo by the same user aborts the older one, and
+// the processor kills its render.
+const inflightPreviews = new Map()
+router.post('/projects/:projectId/photos/:photoId/interactive-preview', h(async (req, res) => {
+  requireWorkspace()
+  const { photo } = await loadEditablePhoto(req)
+  if (photo.status !== 'UPLOADED') throw new HttpError(409, 'Only uploaded photos can be edited.')
+  const mode = req.body?.mode === 'draft' ? 'draft' : 'final'
+  const result = recipes.validateRecipe(req.body?.params)
+  if (!result.ok) throw new HttpError(400, 'Invalid editing recipe.', { errors: result.errors })
+  const c = C.load()
+  const slot = `${req.adminId}:${req.user.id}:${photo.id}`
+  inflightPreviews.get(slot)?.abort()
+  const controller = new AbortController()
+  inflightPreviews.set(slot, controller)
+  res.on('close', () => { if (!res.writableFinished) controller.abort() })     // browser gave up
+  const started = Date.now()
+  try {
+    const out = await processor.interactivePreview({
+      requestId: crypto.randomUUID(), sourceKey: photo.s3Key, extension: photo.extension, recipe: result.recipe,
+      mode, longEdge: mode === 'draft' ? c.interactiveDraftEdge : c.interactiveFinalEdge, quality: mode === 'draft' ? 80 : 85,
+    }, controller.signal)
+    res.json({
+      mode, approximate: !!out.approximate, image: out.image, mime: out.mime, width: out.width, height: out.height, sizeBytes: out.sizeBytes,
+      histogram: out.histogram, source: out.source, engineVersion: out.engineVersion,
+      metrics: { ...out.metrics, backendMs: Date.now() - started },
+    })
+  } catch (err) {
+    if (err instanceof processor.ProcessorError) {
+      if (err.code === 'CANCELLED') return res.status(409).json({ message: 'Superseded by a newer preview.', code: 'CANCELLED', superseded: true })
+      const status = err.code === 'BUSY' || err.code === 'PROCESSOR_UNAVAILABLE' ? 503 : err.code === 'INVALID_RECIPE' ? 400 : 422
+      return res.status(status).json({ message: err.message, code: err.code, retryable: !!err.retryable })
+    }
+    throw err
+  } finally {
+    if (inflightPreviews.get(slot) === controller) inflightPreviews.delete(slot)
+  }
+}))
+
+// POST .../recipe/restore — { version, baseVersion } → a NEW version with those params.
+router.post('/projects/:projectId/photos/:photoId/recipe/restore', h(async (req, res) => {
+  requireWorkspace()
+  const { project, photo } = await loadEditablePhoto(req)
+  const n = req.body?.version
+  if (!Number.isInteger(n) || n < 1) throw new HttpError(400, 'version must be a saved version number.')
+  const old = await prisma.photoRecipeVersion.findFirst({ where: { photoId: photo.id, version: n } })
+  if (!old) throw new HttpError(404, 'Recipe version not found.')
+  const check = recipes.validateRecipe(old.params)
+  if (!check.ok) throw new HttpError(409, 'That version is not compatible with this editing engine.', { errors: check.errors })
+  const v = await saveVersion({ project, photo, params: check.recipe, baseVersion: parseBaseVersion(req.body?.baseVersion), userId: req.user.id,
+    label: `Restored v${n}`, source: 'restore', restoredFrom: n })
+  if (req.query.render === 'true') await jobs.enqueueRender(project.id, v.id)
+  res.status(201).json({ current: versionJson(v) })
+}))
+
+// POST .../recipe/paste — { sourcePhotoId, sourceVersion?, groups: [...], baseVersion }
+// Copies adjustment groups from another photo of the SAME project, validated
+// against this photo (see recipes.mergeGroups for the white-balance rule).
+router.post('/projects/:projectId/photos/:photoId/recipe/paste', h(async (req, res) => {
+  requireWorkspace()
+  const { project, photo } = await loadEditablePhoto(req)
+  const groups = req.body?.groups
+  if (!Array.isArray(groups) || groups.length === 0 || !groups.every(g => recipes.COPY_GROUPS.includes(g))) {
+    throw new HttpError(400, `groups must be a non-empty list of: ${recipes.COPY_GROUPS.join(', ')}.`)
+  }
+  const srcPhoto = await prisma.projectPhoto.findFirst({ where: { id: id(req.body?.sourcePhotoId), projectId: project.id } })
+  if (!srcPhoto) throw new HttpError(404, 'Source photo not found in this project.')
+  const srcVersion = req.body?.sourceVersion !== undefined
+    ? await prisma.photoRecipeVersion.findFirst({ where: { photoId: srcPhoto.id, version: id(req.body.sourceVersion) } })
+    : (await currentVersion(srcPhoto.id)).version
+  if (!srcVersion) throw new HttpError(409, 'The source photo has no saved adjustments to copy.')
+  const src = recipes.validateRecipe(srcVersion.params)
+  if (!src.ok) throw new HttpError(409, 'The copied adjustments are not compatible with this editing engine.', { errors: src.errors })
+  const { version } = await currentVersion(photo.id)
+  const target = version ? recipes.validateRecipe(version.params) : { ok: true, recipe: recipes.neutralRecipe() }
+  const kind = p => C.RAW_EXTENSIONS.includes(p.extension) ? 'raw' : 'raster'
+  const camera = p => { const m = p.photoMetadata || {}; return [m.cameraMake, m.cameraModel].filter(Boolean).join(' ') || null }
+  const merged = recipes.mergeGroups(target.ok ? target.recipe : recipes.neutralRecipe(), src.recipe, [...new Set(groups)], {
+    sourceKind: kind(srcPhoto), targetKind: kind(photo), sameCamera: camera(srcPhoto) === camera(photo),
+  })
+  if (merged.applied.length === 0) throw new HttpError(409, 'Nothing could be pasted onto this photo.', { skipped: merged.skipped })
+  const valid = recipes.validateRecipe(merged.params)
+  if (!valid.ok) throw new HttpError(400, 'The pasted adjustments are not valid for this photo.', { errors: valid.errors })
+  const label = `Pasted ${merged.applied.map(g => recipes.GROUP_LABELS[g]).join(', ')} from ${srcPhoto.originalFilename}`
+  const v = await saveVersion({ project, photo, params: valid.recipe, baseVersion: parseBaseVersion(req.body?.baseVersion), userId: req.user.id, label, source: 'paste' })
+  if (req.query.render === 'true') await jobs.enqueueRender(project.id, v.id)
+  res.status(201).json({ current: versionJson(v), applied: merged.applied, skipped: merged.skipped, notes: merged.notes })
+}))
+
+// POST .../review — { status, version, note? }
+// `version` is the recipe version the reviewer looked at; a stale one is a
+// 409 (the recipe changed underneath them). Approving an unedited photo
+// first saves the baseline as v1 so the approval names a real version.
+router.post('/projects/:projectId/photos/:photoId/review', h(async (req, res) => {
+  requireWorkspace()
+  const { project, photo } = await loadEditablePhoto(req)
+  const status = req.body?.status
+  if (!REVIEW_STATUSES.includes(status)) throw new HttpError(400, `status must be one of ${REVIEW_STATUSES.join(', ')}.`)
+  const seen = parseBaseVersion(req.body?.version)
+  const note = req.body?.note == null ? null : String(req.body.note).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, 1000) || null
+  if (photo.status !== 'UPLOADED') throw new HttpError(409, 'Only uploaded photos can be reviewed.')
+  if (seen === 0 && status !== 'NOT_REVIEWED') {
+    try {
+      await saveVersion({ project, photo, params: recipes.neutralRecipe(), baseVersion: 0, userId: req.user.id, label: 'Baseline (no adjustments)', source: 'approve' })
+    } catch (err) {
+      if (!(err instanceof HttpError && err.status === 409)) throw err
+      throw new HttpError(409, 'This photo was edited since you loaded it. Review the latest version.', err.extra)
+    }
+  }
+  const expected = seen === 0 && status !== 'NOT_REVIEWED' ? 1 : seen
+  await prisma.$transaction(async tx => {
+    await tx.$executeRaw`
+      INSERT INTO "PhotoRecipe" ("photoId", "projectId", "currentVersion", "updatedAt")
+      VALUES (${photo.id}, ${project.id}, 0, now()) ON CONFLICT ("photoId") DO NOTHING`
+    const [r] = await tx.$queryRaw`SELECT id, "currentVersion" FROM "PhotoRecipe" WHERE "photoId" = ${photo.id} FOR UPDATE`
+    if (r.currentVersion !== expected) {
+      throw new HttpError(409, 'This photo was edited since you loaded it. Review the latest version.', { currentVersion: r.currentVersion })
+    }
+    const v = r.currentVersion ? await tx.photoRecipeVersion.findUnique({ where: { recipeId_version: { recipeId: r.id, version: r.currentVersion } } }) : null
+    await tx.photoRecipe.update({ where: { id: r.id }, data: {
+      reviewStatus: status, reviewedVersion: r.currentVersion || null, reviewNote: note, reviewedAt: new Date(), reviewedById: req.user.id } })
+    await tx.photoReview.create({ data: { photoId: photo.id, projectId: project.id, recipeVersionId: v?.id ?? null, version: r.currentVersion,
+      status, note, createdById: req.user.id } })
+  })
+  const { version } = await currentVersion(photo.id)
+  res.json({ review: await reviewState(photo.id, version?.version ?? 0), currentVersion: version?.version ?? 0 })
 }))
 
 module.exports = router

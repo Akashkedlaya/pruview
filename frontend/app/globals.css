@@ -223,3 +223,21 @@ body {
   font-weight: 400;
   color: var(--pv-text);
 }
+
+/* AI Photo Editor workspace (Phase 6): always dark, with NEUTRAL greys
+   (no blue tint) so surroundings don't bias colour judgement. */
+.pv-admin.pv-workspace[data-theme] {
+  --pv-bg: #161617;
+  --pv-card: #1e1e20;
+  --pv-border: #343437;
+  --pv-text: #ececec;
+  --pv-text-secondary: #c9c9cc;
+  --pv-muted: #9b9ba1;
+  --pv-input: #26262a;
+  --pv-accent: #60A5FA;
+  --pv-accent-hover: #82BBFC;
+  --pv-accent-tint: #2a3340;
+  --pv-accent-tint-hover: #303a48;
+  --pv-accent-on: #101011;
+  color-scheme: dark;
+}

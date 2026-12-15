@@ -12,7 +12,7 @@ function sign(secret, timestamp, body) {
   return crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')
 }
 
-async function call(path, payload, timeoutSeconds) {
+async function call(path, payload, timeoutSeconds, signal) {
   const cfg = load()
   if (!cfg.processorSecret) throw new ProcessorError('NOT_CONFIGURED', 'Processor secret is not configured.', false)
   const body = JSON.stringify(payload)
@@ -24,13 +24,17 @@ async function call(path, payload, timeoutSeconds) {
       headers: { 'Content-Type': 'application/json', 'X-Pruview-Timestamp': ts, 'X-Pruview-Signature': sign(cfg.processorSecret, ts, body) },
       body,
       // A little longer than the processor's own per-job timeout.
-      signal: AbortSignal.timeout(((timeoutSeconds ?? cfg.processingJobTimeoutSeconds) + 45) * 1000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(((timeoutSeconds ?? cfg.processingJobTimeoutSeconds) + 45) * 1000)])
+        : AbortSignal.timeout(((timeoutSeconds ?? cfg.processingJobTimeoutSeconds) + 45) * 1000),
     })
   } catch (err) {
+    if (signal?.aborted) throw new ProcessorError('CANCELLED', 'Cancelled: a newer preview was requested.', false)
     throw new ProcessorError('PROCESSOR_UNAVAILABLE', `Processing service unreachable (${err?.name || 'error'}).`, true)
   }
   let data = {}
   try { data = await res.json() } catch { /* non-JSON */ }
+  if (signal?.aborted) throw new ProcessorError('CANCELLED', 'Cancelled: a newer preview was requested.', false)
   if (res.ok) return data
   const e = data.error || {}
   if (res.status === 401) throw new ProcessorError('UNAUTHORIZED', 'Processing service rejected the request signature.', true)
@@ -41,6 +45,9 @@ const processPhoto = p => call('/v1/jobs/photo-preview', p)
 const validateReference = p => call('/v1/jobs/reference-validate', p)
 const editPhoto = p => call('/v1/jobs/photo-edit', p)
 const renderFull = p => call('/v1/jobs/photo-render', p, load().fullRenderTimeoutSeconds)
+// Phase 6: inline workspace preview (nothing written to S3). Aborting
+// `signal` drops the connection, and the processor kills the render.
+const interactivePreview = (p, signal) => call('/v1/interactive/render', p, load().interactiveTimeoutSeconds, signal)
 
 async function readiness() {
   const cfg = load()
@@ -52,4 +59,4 @@ async function readiness() {
   }
 }
 
-module.exports = { processPhoto, validateReference, editPhoto, renderFull, readiness, ProcessorError, sign }
+module.exports = { processPhoto, validateReference, editPhoto, renderFull, interactivePreview, readiness, ProcessorError, sign }

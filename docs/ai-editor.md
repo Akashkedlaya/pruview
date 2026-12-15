@@ -682,3 +682,203 @@ and 900 MB, one fresh process per photo, JPEG quality 95.
 
 **Rollback:** set `EDITOR_FULL_RENDER_ENABLED=false` and recreate the backend.
 Renders remain; the table is additive.
+
+# Phase 6 — Manual editing workspace, before/after and review
+
+Feature flag: `EDITOR_WORKSPACE_ENABLED` (default **off**; also needs
+`EDITOR_PROCESSING_ENABLED` and `EDITOR_EDITING_ENABLED`). Route:
+`/admin/editor/projects/{id}/edit?photo={photoId}` (an "Open workspace" card
+appears on the project page when the flag is on). No AI, no batch editing,
+no delivery/publishing.
+
+## Architecture
+
+```
+Browser workspace ──(debounced drafts, one in flight, latest wins)──▶ Backend
+  POST …/interactive-preview {params, mode}          │ validates recipe, studio scope
+                                                      │ aborts the previous request for
+                                                      │ the same user+photo (latest wins)
+                                                      ▼
+                                    Processor POST /v1/interactive/render (HMAC)
+                                      own pool (PROCESSOR_INTERACTIVE_CONCURRENCY),
+                                      child process killed if the caller disconnects
+                                                      │
+                     ┌────────── on-disk cache (PROCESSOR_CACHE_DIR, LRU + TTL) ─────────┐
+                     │ src-*  original (downloaded once)                                  │
+                     │ lin-*  decoded, white-balanced, baseline-normalised float32       │
+                     │        intermediate per (photo, white balance, size)              │
+                     └────────────────────────────────────────────────────────────────────┘
+                                                      ▼
+                         pipeline.render (the Phase 4 engine) → JPEG + histogram, inline
+```
+
+* **Draft** (while a slider moves): 1024 px (`EDITOR_INTERACTIVE_DRAFT_EDGE`),
+  real engine, from the cached 1024 px intermediate. If that white balance
+  was never decoded, a draft re-balances another cached intermediate in
+  linear space and is **labelled "approximate white balance"**.
+* **Final** (when the action is committed): 2048 px, the exact intermediate
+  for the recipe's white balance (decoded once on a miss) — pixel-identical
+  to the persisted edited preview the edit job writes (verified in tests).
+* Temporary previews are **never uploaded**. Only committed versions are
+  persisted: each save queues the Phase 4 edit job (`?render=true`), which
+  now renders from the same cache (usually no download, no decode).
+* The before image is always the Phase 3 baseline; before/after share one
+  layout rectangle and one zoom/pan transform, so they align at any zoom.
+* Histogram (R, G, B, Rec. 709 luma) and output clipping come from the
+  rendered 8-bit output; **sensor clipping** (photosites at the RAW white
+  level) is measured during decoding and shown separately.
+* Zoom "100%" is relative to the pixels actually loaded (labelled "of 2048
+  px preview"). True full-resolution inspection is offered only when a
+  validated Phase 5 output of the current version exists.
+
+## Saving, undo/redo and history
+
+* One slider drag (or key press, number entry, curve drag) = one action =
+  one undo step. Actions within 0.7 s are saved together as one version
+  whose label lists them ("Exposure +0.70 EV, Contrast +10").
+* Saves use optimistic concurrency (`baseVersion`). A save based on a stale
+  version gets 409; the workspace shows "Changed elsewhere" with **Load
+  the latest version** or **Keep mine (save on top)** — never a silent overwrite.
+* **Undo/redo are per photo, in the browser, and append-only on the server**:
+  undoing saves the previous parameters as a NEW version (source `undo`,
+  label "Undo: …"); redo likewise. Restoring from the history panel creates
+  a new version (source `restore`, `restoredFrom`). Nothing is deleted.
+* Unsaved/failed changes stay in the page; switching photos first flushes
+  the save and is refused if it cannot be saved; leaving the page warns.
+
+## Review and approval
+
+* `NOT_REVIEWED | NEEDS_CHANGES | APPROVED`, each with an optional note,
+  always tied to a recipe version. Approving an unedited photo first saves
+  the baseline as v1.
+* Saving any new version after an approval resets it to `NOT_REVIEWED` and
+  records "Edited after approval of vN — needs fresh approval" in the
+  append-only review history (`PhotoReview`).
+* **Delivery-ready** = APPROVED **and** a validated (SHA-256 recorded)
+  full-resolution output of exactly the approved version. Render status is
+  tracked separately from review status. An existing output for the same
+  version and settings is reused (no re-render).
+
+## Copy / paste
+
+Copy stores (source photo, version, groups) in the browser; paste is done
+by the server against the target photo, same project only. White balance
+is stored as temperature/tint (never multipliers) and converted with each
+camera's own matrix; it is **not** copied between RAW and JPEG/PNG photos
+(different meaning), and a note is shown when cameras differ. Pasting is
+one undoable action.
+
+## API (`/api/editor`, studio-scoped; 404 for other studios)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/recipe-schema` | control ranges/steps/labels generated from the validation table |
+| GET | `/projects/:id/workspace?filter&offset&limit&around` | filmstrip page + counts (`all, unedited, edited, approved, needs_changes, failed`) |
+| GET | `/projects/:id/photos/:pid/workspace` | photo, recipe, history, renders, review, signed baseline/edited URLs |
+| POST | `/projects/:id/photos/:pid/interactive-preview` | `{params, mode}` → `{image (base64 JPEG), width, height, histogram, approximate, source, metrics}`; 409 `superseded` if a newer request replaced it |
+| PUT | `/projects/:id/photos/:pid/recipe?render=true` | now also accepts `label`, `source` (`workspace`/`undo`/`redo`) |
+| POST | `/projects/:id/photos/:pid/recipe/reset?render=true` | labelled "Reset all adjustments" |
+| POST | `/projects/:id/photos/:pid/recipe/restore?render=true` | `{version, baseVersion}` → new version |
+| POST | `/projects/:id/photos/:pid/recipe/paste?render=true` | `{sourcePhotoId, sourceVersion?, groups[], baseVersion}` → `{current, applied, skipped, notes}` |
+| POST | `/projects/:id/photos/:pid/review` | `{status, version, note?}`; 409 if `version` is stale |
+
+Existing Phase 4/5 endpoints are unchanged (verified by their test suites).
+Processor: `POST /v1/interactive/render`, `GET /v1/cache` (both HMAC-signed, internal only).
+
+## Database (`prisma/sql/20261206_add_ai_editor_workspace.sql`, additive)
+
+* `PhotoRecipeVersion`: `label`, `source`, `restoredFrom` (nullable).
+* `PhotoRecipe`: `reviewStatus` (default `NOT_REVIEWED`), `reviewedVersion`,
+  `reviewNote`, `reviewedAt`, `reviewedById`; index `(projectId, reviewStatus)`.
+* New table `PhotoReview` (append-only review history).
+* Identical to `prisma migrate diff` output; applied by
+  `node prisma/apply-ai-editor-migration.js` (idempotent).
+
+## Environment
+
+Backend: `EDITOR_WORKSPACE_ENABLED=false`, `EDITOR_INTERACTIVE_DRAFT_EDGE=1024`,
+`EDITOR_INTERACTIVE_FINAL_EDGE=2048`, `EDITOR_INTERACTIVE_TIMEOUT_SECONDS=60`.
+Processor: `PROCESSOR_CACHE_DIR` (default `<PROCESSOR_TMP_DIR>/cache`, i.e. the
+`processor-work` volume), `PROCESSOR_CACHE_MAX_BYTES=1610612736` (1.5 GiB;
+0 disables the cache and interactive previews), `PROCESSOR_CACHE_TTL_SECONDS=1800`,
+`PROCESSOR_INTERACTIVE_CONCURRENCY=1`, `PROCESSOR_INTERACTIVE_TIMEOUT_SECONDS=60`,
+`PROCESSOR_INTERACTIVE_QUEUE_SECONDS=8`, `PROCESSOR_INTERACTIVE_MEM_MB=450`.
+
+Memory admission (all processor endpoints) now subtracts clean page cache
+from cgroup usage: the disk cache's file pages are charged to the container
+but reclaimable, and previously caused false "not enough memory" refusals.
+
+No IAM change: the processor only reads `originals/` for interactive
+previews and writes nothing new to S3.
+
+## Measured performance (local, not production hardware)
+
+Processor container: 1 CPU, 900 MB, Apple-silicon Docker host; S3 =
+LocalStack (no network latency); 10 genuine RAW files from 10 camera models
+(Canon 5D III/6D/EOS R/R10, Fujifilm X-T3, Leica M240, Nikon D750, Olympus
+E-M10, Panasonic G9, Sony A7 III). Times are backend round trips (ms).
+
+| Measurement | n | median | p95 |
+|---|---|---|---|
+| Slider draft preview (1024 px, cache warm) | 120 | **166** | **351** (first draft per photo builds the 1024 px cache) |
+| Final preview after commit (2048 px, warm) | 10 | **360** | **416** |
+| Final preview, photo never opened (download + decode) | 10 | 2107 | 4225 |
+| White-balance draft (approximate) | 10 | 165 | 204 |
+| White-balance final, new temperature (decode once)¹ | 10 | 1651 | 3124 |
+| Save (PUT, new version) | 10 | 15 | 56 |
+| Workspace list (filmstrip page + counts) | 5 | 5 | 8 |
+| Photo workspace state | 10 | 10 | 24 |
+| Engine only: draft / final | 130 / 40 | 41 / 168 | 52 / 298 |
+| RAW decode on a cache miss | 10 | 1474 | 3239 |
+
+Browser (headless Chrome, 1600×1000): workspace open → engine preview on
+screen 2.9 s (first photo, cold); photo switch → engine preview 0.43–0.91 s
+warm, ~5 s when the photo needs downloading and decoding.
+
+Resources: interactive child peak RSS median 107 MB, p95 307 MB, max 509 MB
+(cold decode of the 45 MP Fujifilm X-T3 frame); container CPU peaked at 100%
+of its 1 CPU. Cache after 10 photos: 772 MB in 60 entries (bounded by
+`PROCESSOR_CACHE_MAX_BYTES`, LRU + 30 min idle expiry). Response size: draft
+~60–150 KB, final ~140–900 KB (base64 adds 33%).
+
+S3 requests: the first preview of a photo = 1 HEAD + ranged GETs of the
+original; every later draft/final = **0** S3 requests (170 renders, 10
+downloads in the run); each saved version = 1 PUT (edited preview, Phase 4)
+plus retention DELETEs. Filmstrip thumbnails = 1 signed GET per visible
+photo (batched URL signing, URLs cached until shortly before expiry).
+
+¹ From the first measurement run (before the draft-cache optimisation, which
+does not affect decoding).
+
+## Known limitations
+
+* Not real-time: drafts take ~150–350 ms per update on 1 CPU, so fast
+  slider drags show intermediate states a few times per second, not every frame.
+* First open of a photo takes ~2–4 s (download + RAW decode); each new white
+  balance on the final preview decodes once (~1–3 s).
+* Filmstrip thumbnails use the 2048 px baseline previews (lazy-loaded,
+  virtualised) — there are no dedicated small thumbnails yet.
+* Interactive previews return base64 JSON (~33% larger than binary).
+* Holding an arrow key on a slider records one undo step per key press
+  (saves are still grouped).
+* Undo/redo stacks live in the browser tab (history on the server is permanent).
+* One interactive render at a time per processor (`PROCESSOR_INTERACTIVE_CONCURRENCY=1`);
+  a second editor waits up to 8 s, then gets "renderer busy" with Retry.
+* No component-render (DOM) tests: the frontend has no React test runner;
+  the workspace logic is unit-tested and the UI was smoke-tested in Chrome.
+* The local copy of the user's Sony project lost its originals in LocalStack,
+  so it could not be measured; the workspace shows "original file is missing".
+
+## Deploy and rollback (after approval)
+
+**Deploy:**
+1. Migration: `docker exec pruview-backend node prisma/apply-ai-editor-migration.js`
+2. Rebuild the processor (cache + interactive endpoint):
+   `docker compose -f docker-compose.yml -f docker-compose.processing.yml up -d --build processor`
+   — make sure the `processor-work` volume has ~2 GB free for the cache, or
+   lower `PROCESSOR_CACHE_MAX_BYTES`.
+3. Set `EDITOR_WORKSPACE_ENABLED=true` and recreate the backend.
+
+**Rollback:** set `EDITOR_WORKSPACE_ENABLED=false` and recreate the backend.
+All data (versions, reviews) is additive and stays; the cache can be removed
+with `docker exec pruview-processor rm -rf /work/cache`.

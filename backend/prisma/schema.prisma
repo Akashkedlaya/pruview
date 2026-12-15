@@ -256,6 +256,7 @@ model EditingProject {
   jobs        ProcessingJob[]
   recipes     PhotoRecipe[]
   renders     PhotoRender[]
+  reviews     PhotoReview[]
 
   @@index([adminId, createdAt])
 }
@@ -320,6 +321,7 @@ model ProjectPhoto {
   jobs                 ProcessingJob[]
   recipe               PhotoRecipe?
   renders              PhotoRender[]
+  reviews              PhotoReview[]
 
   @@unique([projectId, clientFileKey])
   @@index([projectId, status])
@@ -380,8 +382,17 @@ model PhotoRecipe {
   createdAt      DateTime             @default(now())
   updatedAt      DateTime             @updatedAt
   versions       PhotoRecipeVersion[]
+  // Phase 6 review (current state; history in PhotoReview). APPROVED is
+  // only valid while reviewedVersion == currentVersion — saving a new
+  // version resets an approval to NOT_REVIEWED.
+  reviewStatus    String              @default("NOT_REVIEWED") // NOT_REVIEWED | NEEDS_CHANGES | APPROVED
+  reviewedVersion Int?
+  reviewNote      String?
+  reviewedAt      DateTime?
+  reviewedById    Int?
 
   @@index([projectId])
+  @@index([projectId, reviewStatus])
 }
 
 model PhotoRecipeVersion {
@@ -405,8 +416,13 @@ model PhotoRecipeVersion {
   renderDurationMs Int?
   renderedAt       DateTime?
   renderMetrics    Json?
+  // Phase 6: what this version was, for the history panel
+  label            String?         // e.g. "Exposure +0.70", "Undo: Contrast +20", "Restored v3"
+  source           String?         // workspace | undo | redo | restore | paste | reset | approve | api
+  restoredFrom     Int?            // version number this one restored
   jobs             ProcessingJob[]
   fullRenders      PhotoRender[]
+  reviews          PhotoReview[]
 
   @@unique([recipeId, version])
   @@index([photoId, version])
@@ -453,4 +469,24 @@ model PhotoRender {
   @@unique([recipeVersionId, format, jpegQuality, colourProfile])
   @@index([photoId, createdAt])
   @@index([projectId, status])
+}
+
+// Phase 6: append-only review history. Every approval names the exact
+// recipe version it approved.
+model PhotoReview {
+  id              Int                 @id @default(autoincrement())
+  photoId         Int
+  photo           ProjectPhoto        @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  projectId       Int
+  project         EditingProject      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  recipeVersionId Int?
+  recipeVersion   PhotoRecipeVersion? @relation(fields: [recipeVersionId], references: [id], onDelete: SetNull)
+  version         Int
+  status          String              // NOT_REVIEWED | NEEDS_CHANGES | APPROVED
+  note            String?
+  createdById     Int?
+  createdAt       DateTime            @default(now())
+
+  @@index([photoId, createdAt])
+  @@index([projectId])
 }

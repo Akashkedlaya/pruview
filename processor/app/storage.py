@@ -47,6 +47,12 @@ def validate_edit_keys(source_key: str, output_key: str) -> None:
         raise errors.ProcessingError(errors.INVALID_REQUEST, "Edited output must belong to the same studio and project as its source.")
 
 
+def validate_interactive_key(source_key: str) -> None:
+    """Interactive previews read an original and write nothing to S3."""
+    if not ORIGINAL_KEY.match(source_key or ""):
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Interactive previews must read an originals/ object.")
+
+
 def validate_full_keys(source_key: str, output_key: str) -> None:
     """Full renders read an original and write a NEW, uniquely named object
     {studio}/{project}/edited/{photo}/v{n}/{renderId}.jpg of the same studio/project."""

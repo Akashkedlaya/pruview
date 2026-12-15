@@ -50,6 +50,13 @@ class Settings:
     tile_size: int
     full_bytes_per_pixel: int
     full_base_mb: int
+    cache_dir: str
+    cache_max_bytes: int
+    cache_ttl_s: int
+    interactive_concurrency: int
+    interactive_timeout_s: int
+    interactive_queue_s: int
+    interactive_mem_mb: int
 
 
 def load() -> Settings:
@@ -80,4 +87,16 @@ def load() -> Settings:
         # for 20–30 MP — mostly fixed (frame + one tile), so a base + slope model.
         full_bytes_per_pixel=_int("PROCESSOR_FULL_BYTES_PER_PIXEL", 16, 4, 200),
         full_base_mb=_int("PROCESSOR_FULL_BASE_MB", 200, 0, 4096),
+        # Phase 6 interactive editing: bounded on-disk cache of downloaded
+        # originals and decoded high-precision intermediates (LRU + expiry),
+        # so slider changes never re-download or re-decode the RAW.
+        cache_dir=os.environ.get("PROCESSOR_CACHE_DIR") or os.path.join(os.environ.get("PROCESSOR_TMP_DIR", "/tmp/pruview-processor"), "cache"),
+        cache_max_bytes=_int("PROCESSOR_CACHE_MAX_BYTES", 1536 * MB, 0),
+        cache_ttl_s=_int("PROCESSOR_CACHE_TTL_SECONDS", 1800, 60, 86400),
+        interactive_concurrency=_int("PROCESSOR_INTERACTIVE_CONCURRENCY", 1, 1, 8),
+        interactive_timeout_s=_int("PROCESSOR_INTERACTIVE_TIMEOUT_SECONDS", 60, 5, 600),
+        interactive_queue_s=_int("PROCESSOR_INTERACTIVE_QUEUE_SECONDS", 8, 1, 60),
+        # Admission estimate for one interactive render (decode on a cache miss
+        # included); refused with BUSY if the container has less free memory.
+        interactive_mem_mb=_int("PROCESSOR_INTERACTIVE_MEM_MB", 450, 0, 8192),
     )

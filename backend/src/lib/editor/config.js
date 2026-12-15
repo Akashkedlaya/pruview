@@ -60,6 +60,12 @@ function load() {
     fullRenderTimeoutSeconds: int('EDITOR_FULL_RENDER_TIMEOUT_SECONDS', 900, { min: 60, max: 3600 }),
     fullRenderJpegQuality: int('EDITOR_FULL_RENDER_JPEG_QUALITY', 95, { min: 70, max: 100 }),
     fullRenderMaxBatch: int('EDITOR_FULL_RENDER_MAX_BATCH', 20, { min: 1, max: 200 }),
+    // Phase 6 — editing workspace (feature-flagged; needs editing too).
+    workspaceEnabled: process.env.EDITOR_WORKSPACE_ENABLED === 'true',
+    // Long edge of slider-drag drafts and of the authoritative preview (≤ processor PREVIEW_MAX_EDGE).
+    interactiveDraftEdge: int('EDITOR_INTERACTIVE_DRAFT_EDGE', 1024, { min: 256, max: 2048 }),
+    interactiveFinalEdge: int('EDITOR_INTERACTIVE_FINAL_EDGE', 2048, { min: 512, max: 4096 }),
+    interactiveTimeoutSeconds: int('EDITOR_INTERACTIVE_TIMEOUT_SECONDS', 60, { min: 5, max: 600 }),
   }
 }
 
