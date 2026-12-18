@@ -66,6 +66,34 @@ function load() {
     interactiveDraftEdge: int('EDITOR_INTERACTIVE_DRAFT_EDGE', 1024, { min: 256, max: 2048 }),
     interactiveFinalEdge: int('EDITOR_INTERACTIVE_FINAL_EDGE', 2048, { min: 512, max: 4096 }),
     interactiveTimeoutSeconds: int('EDITOR_INTERACTIVE_TIMEOUT_SECONDS', 60, { min: 5, max: 600 }),
+
+    // Phase 7 — automatic editing (feature-flagged; needs the workspace too).
+    autoEditEnabled: process.env.EDITOR_AUTO_EDIT_ENABLED === 'true',
+    autoEditConcurrency: int('EDITOR_AUTO_EDIT_CONCURRENCY', 1, { min: 1, max: 4 }),
+    autoEditMaxAttempts: int('EDITOR_AUTO_EDIT_MAX_ATTEMPTS', 2, { min: 1, max: 5 }),
+    autoEditMaxBatch: int('EDITOR_AUTO_EDIT_MAX_BATCH', 10, { min: 1, max: 50 }),       // small development batches only
+    autoEditTimeoutSeconds: int('EDITOR_AUTO_EDIT_TIMEOUT_SECONDS', 180, { min: 30, max: 1800 }),
+    autoEditPreviewRetention: int('EDITOR_AUTO_EDIT_PREVIEW_RETENTION', 3, { min: 1, max: 20 }),
+    // AI vision provider: 'none' (deterministic only, the default), 'mock'
+    // (tests/dev, never leaves the server) or 'anthropic'. An external
+    // provider is ALSO gated by EDITOR_AI_EXTERNAL_ENABLED, which stays off
+    // until its privacy/retention terms have been reviewed and approved.
+    aiProvider: (process.env.EDITOR_AI_PROVIDER || 'none').toLowerCase(),
+    aiExternalEnabled: process.env.EDITOR_AI_EXTERNAL_ENABLED === 'true',
+    aiModel: process.env.EDITOR_AI_MODEL || 'claude-opus-5-5',
+    aiApiKey: process.env.EDITOR_AI_API_KEY || '',
+    aiBaseUrl: process.env.EDITOR_AI_BASE_URL || undefined,                             // tests point this at a local stub
+    aiTimeoutSeconds: int('EDITOR_AI_TIMEOUT_SECONDS', 60, { min: 5, max: 300 }),
+    aiMaxRetries: int('EDITOR_AI_MAX_RETRIES', 2, { min: 0, max: 5 }),                   // transport retries (429/5xx/timeouts)
+    aiMaxRequestsPerProject: int('EDITOR_AI_MAX_REQUESTS_PER_PROJECT', 200, { min: 0 }),
+    aiMaxRequestsPerStudioPerDay: int('EDITOR_AI_MAX_REQUESTS_PER_STUDIO_PER_DAY', 500, { min: 0 }),
+    aiMaxSpendUsdPerStudioPerMonth: Number(process.env.EDITOR_AI_MAX_SPEND_USD_PER_STUDIO_PER_MONTH || 25),
+    aiRateLimitPerMinute: int('EDITOR_AI_RATE_LIMIT_PER_MINUTE', 20, { min: 1, max: 4000 }),
+    // Prices (USD per million tokens) for the cost record. Defaults are the
+    // published Claude Opus 5.5 list prices; set them when changing model.
+    aiPriceInputPerMTok: Number(process.env.EDITOR_AI_PRICE_INPUT_PER_MTOK || 4),
+    aiPriceOutputPerMTok: Number(process.env.EDITOR_AI_PRICE_OUTPUT_PER_MTOK || 20),
+    aiFallbackDeterministic: process.env.EDITOR_AI_FALLBACK_DETERMINISTIC !== 'false',
   }
 }
 

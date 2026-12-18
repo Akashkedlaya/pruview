@@ -257,6 +257,10 @@ model EditingProject {
   recipes     PhotoRecipe[]
   renders     PhotoRender[]
   reviews     PhotoReview[]
+  analyses    PhotoAnalysis[]
+  assessments AiAssessment[]
+  autoEdits   PhotoAutoEdit[]
+  aiUsage     AiUsage[]
 
   @@index([adminId, createdAt])
 }
@@ -322,6 +326,9 @@ model ProjectPhoto {
   recipe               PhotoRecipe?
   renders              PhotoRender[]
   reviews              PhotoReview[]
+  analyses             PhotoAnalysis[]
+  assessments          AiAssessment[]
+  autoEdits            PhotoAutoEdit[]
 
   @@unique([projectId, clientFileKey])
   @@index([projectId, status])
@@ -345,6 +352,8 @@ model ProcessingJob {
   recipeVersion   PhotoRecipeVersion? @relation(fields: [recipeVersionId], references: [id], onDelete: Cascade)
   renderId        String?
   render          PhotoRender?        @relation(fields: [renderId], references: [id], onDelete: Cascade)
+  autoEditId      String?
+  autoEdit        PhotoAutoEdit?      @relation(fields: [autoEditId], references: [id], onDelete: Cascade)
   status         String          @default("QUEUED") // QUEUED | RUNNING | SUCCEEDED | FAILED
   attempts       Int             @default(0)
   maxAttempts    Int             @default(3)
@@ -363,6 +372,7 @@ model ProcessingJob {
   @@unique([kind, referenceId])
   @@unique([kind, recipeVersionId])
   @@unique([kind, renderId])
+  @@unique([kind, autoEditId])
   @@index([status, runAfter])
   @@index([projectId, status])
 }
@@ -489,4 +499,137 @@ model PhotoReview {
 
   @@index([photoId, createdAt])
   @@index([projectId])
+}
+
+// ── Phase 7: automatic editing ─────────────────────────────────────────
+
+// Versioned deterministic analysis of one original (cache: originals are
+// immutable and their keys unique, so (photo, key, version) identifies it).
+model PhotoAnalysis {
+  id              Int             @id @default(autoincrement())
+  photoId         Int
+  photo           ProjectPhoto    @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  projectId       Int
+  project         EditingProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceKey       String
+  sourceSha256    String
+  analysisVersion String
+  result          Json
+  durationMs      Int?
+  createdAt       DateTime        @default(now())
+  autoEdits       PhotoAutoEdit[]
+
+  @@unique([photoId, sourceKey, analysisVersion])
+  @@index([projectId])
+}
+
+// Validated AI vision assessments, cached so an unchanged photo is never
+// sent to the provider twice for the same model and prompt version.
+model AiAssessment {
+  id              Int             @id @default(autoincrement())
+  photoId         Int
+  photo           ProjectPhoto    @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  projectId       Int
+  project         EditingProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceSha256    String
+  analysisVersion String
+  provider        String
+  model           String
+  promptVersion   String
+  assessment      Json // validated, normalised (never the raw provider text)
+  inputTokens     Int             @default(0)
+  outputTokens    Int             @default(0)
+  costUsd         Decimal         @default(0) @db.Decimal(12, 6)
+  latencyMs       Int?
+  attempts        Int             @default(1)
+  createdAt       DateTime        @default(now())
+  autoEdits       PhotoAutoEdit[]
+
+  @@unique([photoId, sourceSha256, analysisVersion, provider, model, promptVersion])
+  @@index([projectId])
+}
+
+// One Auto Edit run = one suggestion. Never applied automatically and never
+// approves anything; applying creates a normal recipe version (source 'auto').
+// At most one active (unfinished) run per photo — enforced by a partial
+// unique index in the SQL migration.
+model PhotoAutoEdit {
+  id               String          @id // UUID; also names the suggestion preview
+  adminId          Int
+  projectId        Int
+  project          EditingProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  photoId          Int
+  photo            ProjectPhoto    @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  mode             String // natural | correction
+  editingMode      String // deterministic | ai_assisted (what actually ran)
+  status           String          @default("QUEUED") // QUEUED | ANALYSING | GENERATING_RECIPE | VALIDATING_RECIPE | SUGGESTION_READY | NEEDS_REVIEW | FAILED | CANCELLED
+  outcome          String          @default("PENDING") // PENDING | APPLIED | REJECTED | SUPERSEDED
+  startingVersion  Int // recipe version current when requested (0 = none)
+  sourceKey        String
+  sourceSha256     String?
+  analysisId       Int?
+  analysis         PhotoAnalysis?  @relation(fields: [analysisId], references: [id], onDelete: SetNull)
+  assessmentId     Int?
+  assessment       AiAssessment?   @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
+  analysisVersion  String
+  decisionVersion  String
+  engineVersion    String
+  aiProvider       String?
+  aiModel          String?
+  promptVersion    String?
+  recipe           Json? // full-strength validated suggestion
+  decisions        Json?
+  warnings         Json?
+  reviewReasons    Json?
+  needsReview      Boolean         @default(false)
+  quality          Json?
+  previewKey       String?         @unique
+  previewWidth     Int?
+  previewHeight    Int?
+  previewSizeBytes Int?
+  appliedVersion   Int?
+  appliedStrength  Int?
+  appliedAt        DateTime?
+  rejectedAt       DateTime?
+  durationMs       Int?
+  metrics          Json?
+  retryCount       Int             @default(0)
+  usage            Json? // provider tokens (actual, when reported)
+  costUsd          Decimal?        @db.Decimal(12, 6)
+  error            String?
+  errorCode        String?
+  createdById      Int?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  completedAt      DateTime?
+  jobs             ProcessingJob[]
+  usageRecords     AiUsage[]
+
+  @@index([photoId, createdAt])
+  @@index([projectId, status])
+}
+
+// Ledger of every provider call (for per-project/studio limits and cost).
+// Cache hits make no record.
+model AiUsage {
+  id            Int            @id @default(autoincrement())
+  adminId       Int
+  projectId     Int
+  project       EditingProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  photoId       Int?
+  autoEditId    String?
+  autoEdit      PhotoAutoEdit? @relation(fields: [autoEditId], references: [id], onDelete: SetNull)
+  provider      String
+  model         String
+  promptVersion String
+  status        String // SUCCEEDED | INVALID | REFUSED | FAILED
+  inputTokens   Int            @default(0)
+  outputTokens  Int            @default(0)
+  costUsd       Decimal        @default(0) @db.Decimal(12, 6)
+  latencyMs     Int?
+  errorCode     String?
+  createdAt     DateTime       @default(now())
+
+  @@index([adminId, createdAt])
+  @@index([projectId, createdAt])
 }

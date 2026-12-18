@@ -1,0 +1,206 @@
+{
+ "natural": {
+  "key": "natural",
+  "label": "Natural",
+  "default": true,
+  "description": "Balanced exposure, natural skin tones, conservative colour correction, minimal stylistic change.",
+  "limits": {
+   "light": {
+    "exposure": [
+     -1.5,
+     1.5
+    ],
+    "contrast": [
+     -15,
+     15
+    ],
+    "highlights": [
+     -60,
+     0
+    ],
+    "shadows": [
+     0,
+     45
+    ],
+    "whites": [
+     -15,
+     15
+    ],
+    "blacks": [
+     -15,
+     15
+    ]
+   },
+   "color": {
+    "vibrance": [
+     -10,
+     15
+    ],
+    "saturation": [
+     -10,
+     0
+    ]
+   },
+   "presence": {
+    "texture": [
+     -10,
+     10
+    ],
+    "clarity": [
+     -10,
+     10
+    ],
+    "dehaze": [
+     0,
+     20
+    ]
+   },
+   "detail": {
+    "sharpness": [
+     0,
+     40
+    ],
+    "luminanceNoiseReduction": [
+     0,
+     45
+    ],
+    "colorNoiseReduction": [
+     0,
+     40
+    ]
+   },
+   "whiteBalance": {
+    "miredShift": 60,
+    "tint": 10
+   }
+  },
+  "exposure": {
+   "target": 0.5,
+   "damping": 0.6,
+   "deadband": 0.04
+  },
+  "whiteBalance": {
+   "correct": 0.6,
+   "preserveWarm": 0.25,
+   "minStrength": 0.012
+  },
+  "contrast": {
+   "lowRms": 0.14,
+   "highRms": 0.3,
+   "amount": 10
+  },
+  "presence": {
+   "dehaze": true
+  },
+  "colour": {
+   "boost": true
+  },
+  "detail": {
+   "rawSharpening": 20,
+   "rasterSharpening": 0
+  },
+  "aiBlend": 0.5
+ },
+ "correction": {
+  "key": "correction",
+  "label": "Correction only",
+  "default": false,
+  "description": "Fixes clear technical problems only (exposure, clipping, strong casts, noise) and keeps the photo's existing look.",
+  "limits": {
+   "light": {
+    "exposure": [
+     -1,
+     1
+    ],
+    "contrast": [
+     -8,
+     8
+    ],
+    "highlights": [
+     -40,
+     0
+    ],
+    "shadows": [
+     0,
+     30
+    ],
+    "whites": [
+     -10,
+     10
+    ],
+    "blacks": [
+     -10,
+     10
+    ]
+   },
+   "color": {
+    "vibrance": [
+     -10,
+     0
+    ],
+    "saturation": [
+     -10,
+     0
+    ]
+   },
+   "presence": {
+    "texture": [
+     0,
+     0
+    ],
+    "clarity": [
+     0,
+     0
+    ],
+    "dehaze": [
+     0,
+     10
+    ]
+   },
+   "detail": {
+    "sharpness": [
+     0,
+     30
+    ],
+    "luminanceNoiseReduction": [
+     0,
+     45
+    ],
+    "colorNoiseReduction": [
+     0,
+     40
+    ]
+   },
+   "whiteBalance": {
+    "miredShift": 40,
+    "tint": 8
+   }
+  },
+  "exposure": {
+   "target": 0.47,
+   "damping": 0.5,
+   "deadband": 0.07
+  },
+  "whiteBalance": {
+   "correct": 0.5,
+   "preserveWarm": 0.15,
+   "minStrength": 0.025
+  },
+  "contrast": {
+   "lowRms": 0.1,
+   "highRms": 0.34,
+   "amount": 8
+  },
+  "presence": {
+   "dehaze": false
+  },
+  "colour": {
+   "boost": false
+  },
+  "detail": {
+   "rawSharpening": 12,
+   "rasterSharpening": 0
+  },
+  "aiBlend": 0.4
+ }
+}

@@ -7,6 +7,8 @@
   POST /v1/jobs/photo-edit          edited 2048 px preview → S3 (Phase 4)
   POST /v1/jobs/photo-render        full-resolution JPEG → S3 (Phase 5)
   POST /v1/interactive/render       workspace preview, returned inline (Phase 6)
+  POST /v1/auto/analyse             deterministic analysis (+ optional AI preview, inline) (Phase 7)
+  POST /v1/auto/propose             Auto Edit recipe + quality check + suggestion preview → S3 (Phase 7)
 
 Job endpoints require an HMAC signature from the Node.js backend (see
 security.py). The service has no database access and makes no
@@ -301,6 +303,62 @@ async def interactive_render(request: Request):
     finally:
         _stats["inFlight"] -= 1
         _interactive_slots.release()
+
+
+# ── Phase 7: automatic editing ──────────────────────────────────────────
+# Both run in the standard job pool (one photo at a time by default) and
+# reuse the Phase 6 cache, so the RAW is downloaded/decoded once per photo.
+
+def _auto_admit():
+    s = settings()
+    headroom = _memory_headroom_bytes()
+    if headroom is not None and s.interactive_mem_mb * 1048576 > headroom:
+        return _error(503, "BUSY", f"Not enough free memory right now ({headroom // 1048576} MB free).", retryable=True)
+    return None
+
+
+@app.post("/v1/auto/analyse")
+async def auto_analyse(request: Request):
+    """{jobId, sourceKey, extension, metadata?, includePreview?} → analysis,
+    sourceSha256 and (if asked) a ≤1024 px metadata-free JPEG for an AI
+    provider, returned inline. Nothing is written to S3."""
+    data = await _authenticated_json(request)
+    if isinstance(data, JSONResponse):
+        return data
+    job_id, src, ext = data.get("jobId"), data.get("sourceKey"), data.get("extension")
+    meta, inc = data.get("metadata") or {}, data.get("includePreview", False)
+    if not (isinstance(job_id, str) and JOB_ID.match(job_id) and isinstance(ext, str) and EXT.match(ext)
+            and isinstance(src, str) and isinstance(meta, dict) and isinstance(inc, bool)):
+        return _error(400, errors.INVALID_REQUEST, "jobId, sourceKey and extension are required; metadata must be an object.")
+    busy = _auto_admit()
+    if busy:
+        return busy
+    return await _run("auto_analyse", {"job_id": job_id, "source_key": src, "extension": ext, "metadata": meta,
+                                       "include_preview": inc}, job_id)
+
+
+@app.post("/v1/auto/propose")
+async def auto_propose(request: Request):
+    """{jobId, sourceKey, extension, outputKey, mode, analysis, assessment?} →
+    validated recipe, decisions, quality report; writes the suggestion
+    preview to edited-previews/{photo}/auto-{id}.jpg."""
+    data = await _authenticated_json(request)
+    if isinstance(data, JSONResponse):
+        return data
+    job_id, src, ext, dst = (data.get(k) for k in ("jobId", "sourceKey", "extension", "outputKey"))
+    mode, an, assessment = data.get("mode"), data.get("analysis"), data.get("assessment")
+    if not (isinstance(job_id, str) and JOB_ID.match(job_id) and isinstance(ext, str) and EXT.match(ext)
+            and isinstance(src, str) and isinstance(dst, str) and isinstance(mode, dict) and isinstance(an, dict)
+            and (assessment is None or isinstance(assessment, dict))):
+        return _error(400, errors.INVALID_REQUEST, "jobId, sourceKey, extension, outputKey, mode and analysis are required.")
+    from .editing import analysis as _analysis
+    if an.get("version") != _analysis.ANALYSIS_VERSION:
+        return _error(400, errors.INVALID_REQUEST, f"analysis must be version {_analysis.ANALYSIS_VERSION}.")
+    busy = _auto_admit()
+    if busy:
+        return busy
+    return await _run("auto_propose", {"job_id": job_id, "source_key": src, "extension": ext, "output_key": dst,
+                                       "mode": mode, "analysis": an, "assessment": assessment}, job_id)
 
 
 @app.get("/v1/cache")

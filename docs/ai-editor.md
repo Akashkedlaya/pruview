@@ -882,3 +882,358 @@ does not affect decoding).
 **Rollback:** set `EDITOR_WORKSPACE_ENABLED=false` and recreate the backend.
 All data (versions, reviews) is additive and stays; the cache can be removed
 with `docker exec pruview-processor rm -rf /work/cache`.
+
+# Phase 7 — AI automatic photo editing (Auto Edit)
+
+Feature flag: `EDITOR_AUTO_EDIT_ENABLED` (default **off**; also needs
+`EDITOR_PROCESSING_ENABLED`, `EDITOR_EDITING_ENABLED` and
+`EDITOR_WORKSPACE_ENABLED`). External AI is **separately** off:
+`EDITOR_AI_PROVIDER=none` (default) and `EDITOR_AI_EXTERNAL_ENABLED=false`.
+With the defaults, Auto Edit is **deterministic** — it measures the photo and
+derives a conservative recipe; no image leaves the server.
+
+Auto Edit produces a **suggestion** (validated Phase 4 recipe + preview +
+quality report). Nothing is applied until the photographer clicks Apply;
+applying saves a normal recipe version (`source: 'auto'`) through the same
+optimistic-concurrency path as manual edits. Auto Edit **never approves** a
+photo, never edits pixels outside the Phase 4 recipe, never uses generative
+editing, and never identifies people.
+
+## What is implemented vs planned
+
+| Implemented (this phase) | Planned / not done |
+|---|---|
+| Deterministic analysis (sensor + rendered measurements, kept separate) | Reference-style matching (Phase 8) |
+| Decision engine → Phase 4 recipe, two modes: **Natural** (default), **Correction only** | Additional styles/modes (Phase 8 adds them via `MODES`) |
+| Provider-independent AI vision interface: `none`, `mock`, `anthropic` adapter | Any **real** provider call — not made; external AI not approved |
+| Strict schema validation of AI output (untrusted) + 1 correction attempt | Other providers (OpenAI, Google, …) — interface allows adding, none written |
+| Strength 0–100 % by parameter interpolation | Large batch processing (only ≤ 10 photos per request) |
+| Quality checks + at most one corrective pass, else NEEDS_REVIEW | Combined Phase 1–7 browser E2E suite (deferred, as requested) |
+| Persistent job lane, idempotency, retries, cancel, recovery, retention | Wedding-photo evaluation (no wedding photos were available — see below) |
+| Workspace Auto Edit panel (mode, run, status, detected, summary, warnings, preview, strength, apply/reject/retry/reset) | |
+
+## Pipeline
+
+```
+Workspace ─ POST …/photos/:pid/auto-edits {mode} ─▶ Backend: PhotoAutoEdit row (QUEUED, startingVersion)
+                                                      + ProcessingJob PHOTO_AUTO_EDIT (own "auto" lane)
+Job runner (lane concurrency EDITOR_AUTO_EDIT_CONCURRENCY, default 1):
+ 1 ANALYSING          processor /v1/auto/analyse  (cached per original+analysis version: PhotoAnalysis)
+                      ├─ as-shot linear 1024 px (Phase 6 cache) → sha256 of original
+                      └─ analysis.analyse → sensor{…} + rendered{…} + indicators{…}
+ 2 (optional) AI      only if a provider is enabled: 1024 px JPEG rebuilt from pixels (no EXIF/ICC/XMP)
+                      + compact measurements → provider → strict validation → cached AiAssessment
+                      limits / rate limit / failure ⇒ deterministic fallback (warning recorded)
+ 3 GENERATING_RECIPE  processor /v1/auto/propose: decide() → pydantic Recipe + automatic limits
+                      → render baseline & candidate (exact) → quality_check
+                      → ≤ 1 correct() pass → upload edited-previews/{photo}/auto-{uuid}.jpg
+                      (RENDERING_PREVIEW and QUALITY_CHECK run inside this call; their times are
+                       in metrics.processorPropose.renderMs / qualityMs / correctionMs)
+ 4 VALIDATING_RECIPE  backend re-validates independently (Phase 4 schema + mode limits, identity curves)
+ 5 SUGGESTION_READY | NEEDS_REVIEW | FAILED | CANCELLED      (NOT_ANALYSED = no row)
+```
+
+Mode configuration lives in **one place**: `backend/src/lib/editor/autoedit.js`
+(`MODES`), and is sent to the processor with every request. The processor
+tests use a dumped copy, `processor/tests/auto_modes.json`; a backend test
+fails if it drifts. Regenerate with:
+
+```
+node -e "const a=require('./backend/src/lib/editor/autoedit');require('fs').writeFileSync('processor/tests/auto_modes.json',JSON.stringify({natural:a.modeConfig('natural'),correction:a.modeConfig('correction')},null,1)+'\n')"
+```
+
+## Analysis (`processor/app/editing/analysis.py`, version `pruview-analysis-1.0.0`)
+
+* **Sensor** (RAW data, before rendering): clipped photosites %, above-white %,
+  p99.5 luminance, dynamic range estimate (EV), baseline gain, camera as-shot
+  white balance (K/tint).
+* **Rendered** (the unedited baseline as displayed): RGB/luminance histograms,
+  highlight/shadow clipping (+ per channel), lightness percentiles, centre vs
+  border median, contrast (RMS, 5–95 spread), chroma and 12-sector hue
+  distribution, neutral-tone colour cast (a/b, reliability), noise σ
+  (Immerkær, flattest 60 %), shadow noise, sharpness, high-frequency energy,
+  haze (dark channel).
+* **Indicators**: low-key, high-key, backlit, silhouette candidate, hazy,
+  possibly under/over-exposed, recoverable highlights, sensor clipping.
+* ~0.2–0.3 s per photo on top of the 1024 px decode (measured with a profiler).
+
+## Decision engine (`processor/app/editing/autoedit.py`, version `pruview-auto-1.0.0`)
+
+Only Phase 4 recipe parameters are produced; tone curves stay identity.
+
+* **White balance**: grey-world on neutral mid-tones, searched with the real
+  white-balance model (mired + tint) until the measured cast reaches the
+  target. Partial correction (Natural k = 0.6, Correction 0.5; tint axis at
+  half strength). **Warm ambience is kept** (k ≤ 0.25) when the RAW's camera
+  estimate is below 3800 K, a JPEG/PNG is still clearly warm, or the AI says so.
+  Mixed lighting halves k and asks for review. Unreliable cast ⇒ as shot.
+* **Exposure**: subject-weighted lightness (0.6 centre median + 0.4 global),
+  damped toward a mode target with a dead-band; increases are limited by a
+  binary search that protects highlights; low-key/high-key/silhouette looks
+  are preserved.
+* **Highlights** only where the engine has headroom; **shadows, whites,
+  blacks, contrast, dehaze** from measurements, inside mode limits.
+* **Colour**: vibrance only (the engine's vibrance protects skin hues);
+  saturation is never increased.
+* **Detail**: sharpening, luminance and colour noise reduction from measured
+  noise/sharpness and ISO — never from the AI.
+* **AI numbers** (when enabled) are blended (Natural 0.5, Correction 0.4), each
+  bounded by a per-parameter maximum deviation; a large disagreement flags
+  review. Texture/clarity from the AI are ignored unless it says no people are
+  visible; a silhouette blocks positive exposure/shadows.
+
+Mode limits (automatic edits are always narrower than the manual sliders):
+
+| | Natural | Correction only |
+|---|---|---|
+| Exposure | −1.5 … +1.5 EV | ±1.0 EV |
+| Contrast / Whites / Blacks | ±15 | ±8 / ±10 / ±10 |
+| Highlights / Shadows | −60…0 / 0…45 | −40…0 / 0…30 |
+| Vibrance / Saturation | −10…15 / −10…0 | −10…0 / −10…0 |
+| Texture / Clarity / Dehaze | ±10 / ±10 / 0…20 | 0 / 0 / 0…10 |
+| Sharpening / Lum. NR / Colour NR | 0…40 / 0…45 / 0…40 | 0…30 / 0…45 / 0…40 |
+| White balance from as-shot | ≤ 60 mired, tint ±10 | ≤ 40 mired, tint ±8 |
+
+## Quality validation
+
+11 checks on 1024 px versions of baseline vs candidate: dimensions,
+highlight clipping, shadow clipping, exposure shift, colour shift,
+saturation, detail loss, over-sharpening, noise, recipe match, output
+integrity (largest 16 px block-mean difference). On failure the engine makes
+**one** corrective pass (e.g. less exposure/more highlight recovery), then
+stops; anything still flagged ⇒ `NEEDS_REVIEW` with the reasons. Hard
+failures (dimensions, integrity) fail the attempt (retryable). There are no
+loops beyond this.
+
+## Strength
+
+`applyStrength(full, s, asShot)` (backend, ported to `lib/autoedit.ts`;
+parity tested on 252 combinations): sliders linear from neutral; white
+balance in mired from the as-shot reference (exactly as-shot at 0 %, the
+suggestion at 100 %; without a reference the custom balance switches in at
+≥ 50 %); tone-curve points toward the identity line. No JPEG blending. The
+server recomputes the recipe on Apply; the browser value is only used for
+the interactive preview.
+
+## Safety rules (enforced in code, covered by tests)
+
+* Applying when the photo already has adjustments (manual or another
+  suggestion) needs `confirmReplace: true` → otherwise **409 CONFIRM_REPLACE**;
+  the previous version stays in history.
+* `baseVersion` is required → stale apply ⇒ 409 (no overwrite).
+* Every suggestion records `startingVersion`; the UI warns when the photo
+  changed since.
+* Applying after approval resets the review to NOT_REVIEWED (Phase 6 rule).
+* Rejected suggestions cannot be applied.
+* One active run per photo (partial unique index); requests are idempotent.
+* Originals are never written (keys are validated: originals in, only
+  `edited-previews/…/auto-{uuid}.jpg` out).
+
+## AI provider interface (`backend/src/lib/editor/aiVision.js`)
+
+`assess({image, context}, cfg)` → `{assessment, usage, costUsd, latencyMs, attempts}`.
+`buildRequest` is the **only** place the request is assembled.
+
+* **Sent**: a 1024 px JPEG built from pixels (no EXIF, XMP, ICC — tested),
+  and compact measurements (format, ISO, aperture, shutter, as-shot K,
+  lightness percentiles, clipping, cast, noise, indicators — allowlist tested).
+* **Never sent**: originals, full-resolution images, file names, S3 keys,
+  project/photo/studio ids, customer or photographer names, camera
+  make/model/serial, GPS, credentials.
+* **System prompt** (`pruview-vision-1.0.0`): wedding priorities (natural skin
+  across complexions, clean whites, controlled highlights, realistic
+  saturation), preserve intentional looks, prefer small changes, use
+  null/unknown when unsure; never identify anyone or infer personal attributes.
+* **Output**: JSON schema (structured outputs) + strict server validation:
+  unknown fields, wrong enums, out-of-range numbers ⇒ rejected; one correction
+  attempt with the errors, then `AI_INVALID_RESPONSE` → deterministic fallback.
+  The AI can only *suggest numbers*; it cannot call tools or run anything.
+* **Providers**: `none` (default), `mock` (in-process, deterministic, for
+  development/tests, no network), `anthropic` (official SDK
+  `@anthropic-ai/sdk`; default model `claude-opus-5-5`; `effort: low`;
+  structured outputs; **server-side refusal fallback enabled**:
+  beta `server-side-fallback-2026-07-01`, `fallbacks: "default"` — a declined
+  request is re-run on a fallback model chosen by Anthropic). The Anthropic
+  adapter is used only when `EDITOR_AI_PROVIDER=anthropic`,
+  `EDITOR_AI_EXTERNAL_ENABLED=true` **and** `EDITOR_AI_API_KEY` are all set.
+  The key is never sent to the browser or logged.
+* **Controls**: per-minute token bucket, per-project and per-studio-per-day
+  request limits, monthly per-studio spend cap, timeouts, transport retries,
+  every call recorded in `AiUsage` (tokens and cost from the provider's
+  returned usage only — nothing estimated), assessment cache keyed by
+  (photo, original sha256, analysis version, provider, model, prompt version).
+
+### Provider comparison (for the approval decision)
+
+| | Anthropic (adapter implemented, **not called**) | Others |
+|---|---|---|
+| Vision + JSON-schema output | Yes (structured outputs) | Not evaluated |
+| Data retention (API) | Default: inputs/outputs deleted within 30 days; content flagged by safety systems kept up to 2 years. Zero-data-retention by separate agreement. | Not evaluated |
+| Training on API data | Not used for training by default (commercial terms) — **confirm in your agreement** | Not evaluated |
+| Price per MTok (in / out) | Opus 5.5 $4 / $20 · Sonnet 5.5 $2 / $10 · Haiku 5.5 $0.10 / $0.50 | — |
+| Rate limits (Start tier) | 4,000 RPM, 2M input TPM, 400k output TPM per model family | — |
+
+Prices and limits as published by Anthropic in December 2026; check before enabling.
+
+### Cost estimates — **ESTIMATES, not measurements**
+
+No real provider was called, so there is no measured token usage. Image
+tokens follow Anthropic's published 28 px patch rule (a 1024×683 preview ≈
+925 tokens); the prompt, schema and measurements are estimated at ~1,500
+tokens and the response (including low-effort thinking) at ~800 tokens:
+**~2,500 input + ~800 output tokens per photo** (one attempt, no cache).
+
+| Model | per photo | 1,000 photos | 3,000 photos | 5,000 photos |
+|---|---|---|---|---|
+| Claude Opus 5.5 | ≈ $0.026 | ≈ $26 | ≈ $78 | ≈ $130 |
+| Claude Sonnet 5.5 | ≈ $0.013 | ≈ $13 | ≈ $39 | ≈ $65 |
+| Claude Haiku 5.5 | ≈ $0.00065 | ≈ $0.65 | ≈ $1.95 | ≈ $3.25 |
+
+Correction attempts (invalid JSON) add up to one more call; cached photos
+cost nothing. Measure real usage on ~20 approved photos before relying on
+these numbers. Deterministic mode has no AI cost.
+
+## Database (`prisma/sql/20261218_add_ai_editor_auto_edit.sql`, additive)
+
+New tables `PhotoAnalysis`, `AiAssessment`, `PhotoAutoEdit`, `AiUsage`;
+`ProcessingJob.autoEditId` (+ unique `(kind, autoEditId)`); partial unique
+index `PhotoAutoEdit_one_active_per_photo`. Nothing existing is altered.
+Applied by `node prisma/apply-ai-editor-migration.js` (idempotent).
+
+## API (`/api/editor`, studio-scoped; other studios get 404)
+
+| Method | Path | |
+|---|---|---|
+| GET | `/auto-edit/config` | modes, provider status (never keys), versions |
+| GET | `/projects/:id/photos/:pid/auto-edits` | latest 10 runs |
+| POST | `/projects/:id/photos/:pid/auto-edits` `{mode?, force?}` | 202 queued / 200 existing |
+| POST | `/projects/:id/auto-edits` `{photoIds, mode?}` | ≤ `EDITOR_AUTO_EDIT_MAX_BATCH` (10) |
+| GET | `/projects/:id/auto-edits/:aid` | run with analysis, assessment, quality |
+| GET | `/projects/:id/auto-edits/:aid/preview-url` | signed URL (private bucket) |
+| POST | `/projects/:id/auto-edits/:aid/cancel` | queued/running only |
+| POST | `/projects/:id/auto-edits/:aid/apply?render=true` `{strength, baseVersion, confirmReplace?}` | new version, never approves |
+| POST | `/projects/:id/auto-edits/:aid/reject` | |
+| GET | `/projects/:id/ai-usage` | requests, tokens, cost, limits |
+
+"Reset AI adjustments" in the UI restores the suggestion's starting version
+(Phase 6 restore → new version).
+
+## Environment (backend)
+
+| Variable | Default | |
+|---|---|---|
+| `EDITOR_AUTO_EDIT_ENABLED` | `false` | feature flag |
+| `EDITOR_AUTO_EDIT_CONCURRENCY` | 1 | auto lane slots (1–4) |
+| `EDITOR_AUTO_EDIT_MAX_ATTEMPTS` | 2 | job attempts |
+| `EDITOR_AUTO_EDIT_MAX_BATCH` | 10 | photos per batch request |
+| `EDITOR_AUTO_EDIT_TIMEOUT_SECONDS` | 180 | per processor call |
+| `EDITOR_AUTO_EDIT_PREVIEW_RETENTION` | 3 | suggestion previews kept per photo |
+| `EDITOR_AI_PROVIDER` | `none` | `none` \| `mock` \| `anthropic` |
+| `EDITOR_AI_EXTERNAL_ENABLED` | `false` | separate approval switch for external providers |
+| `EDITOR_AI_MODEL` | `claude-opus-5-5` | |
+| `EDITOR_AI_API_KEY` | — | server only |
+| `EDITOR_AI_BASE_URL` | — | tests only (local stub) |
+| `EDITOR_AI_TIMEOUT_SECONDS` / `EDITOR_AI_MAX_RETRIES` | 60 / 2 | |
+| `EDITOR_AI_MAX_REQUESTS_PER_PROJECT` | 200 | |
+| `EDITOR_AI_MAX_REQUESTS_PER_STUDIO_PER_DAY` | 500 | |
+| `EDITOR_AI_MAX_SPEND_USD_PER_STUDIO_PER_MONTH` | 25 | |
+| `EDITOR_AI_RATE_LIMIT_PER_MINUTE` | 20 | per backend process |
+| `EDITOR_AI_PRICE_INPUT_PER_MTOK` / `…_OUTPUT_…` | 4 / 20 | for cost accounting (Opus 5.5) |
+| `EDITOR_AI_FALLBACK_DETERMINISTIC` | `true` | AI failure ⇒ deterministic suggestion |
+
+No new processor variables. No IAM change: suggestion previews use the
+existing `edited-previews/` prefix (processor PutObject, backend DeleteObject).
+
+## Tests
+
+| Suite | Result | Real or simulated |
+|---|---|---|
+| Processor `pytest` (all phases) | **174 passed** | real engine, 10 genuine RAWs |
+| Backend unit `editor.autoedit.unit.test.js` | **11 passed** | Anthropic adapter tested against a **local HTTP stub**, not the real API |
+| Backend integration `editor.autoedit.test.js` | **16 passed** | real processor, LocalStack S3, PostgreSQL; AI = **mock** |
+| Backend all suites | **107 passed** (80 earlier + 27 new) | |
+| Frontend unit (`npm test`) | **40 passed** (incl. strength parity with backend) | |
+| `tsc`, `next build` | pass | |
+
+Integration coverage: feature flag, deterministic run, idempotency, analysis
+caching, AI caching (no second call), mode differences, strength
+interpolation, apply/reject/cancel, manual-edit protection (409
+CONFIRM_REPLACE), approval invalidation, stale base version, AI invalid
+output → one correction → deterministic fallback, AI limits, privacy of the
+AI request (≤ 1024 px, no EXIF/XMP/ICC, allowlisted context fields), processor
+failure → retry → FAILED, interrupted worker recovery, preview retention,
+batch limits, studio isolation, originals unchanged (sha256).
+
+## Evaluation on real photos (measured, local)
+
+Setup: real API → job runner → processor container limited to **2 CPUs /
+4 GB** (Apple M1 Pro host, Docker), LocalStack S3, PostgreSQL. 10 genuine RAW
+files (Canon 5D III, 6D, EOS R, R10; Fujifilm X-T3; Leica M240; Nikon D750;
+Olympus E-M10; Panasonic G9; Sony A7 III) + 1 JPEG. These are generic
+sample scenes from raw.pixls.us (objects, landscapes, interiors) — **no
+wedding photos were available**, so skin tones, white dresses, receptions and
+mixed venue lighting are **untested**. The Sony originals from the earlier
+project are still unavailable and were **not** tested.
+
+| Run | n | wall median / max | processor CPU median / max | peak child RSS | S3 (total) |
+|---|---|---|---|---|---|
+| Natural, first run (download + decode) | 11 | 4.07 s / 7.80 s | 4.5 s / 8.2 s | 519 MB | 50 GET (ranged), 22 HEAD, 11 PUT |
+| Natural, re-run (cached analysis + linear) | 11 | 2.07 s / 2.84 s | 2.05 s / 2.84 s | 457 MB | 11 PUT |
+| Correction only (cached) | 11 | 1.93 s / 4.48 s | 1.90 s / 4.61 s | 519 MB | 11 PUT |
+
+Outcome: 9 SUGGESTION_READY, 2 NEEDS_REVIEW (Leica M240 and Panasonic G9:
+highlights clipped on the sensor) in each mode; 1 photo needed the single
+corrective pass (highlight clipping); no FAILED runs. Example Natural
+suggestions: Nikon D750 +0.39 EV, highlights −34, shadows +10, WB 5110 K;
+Olympus E-M10 high-key detected and not darkened; Sony A7 III (ISO 400)
+noise reduction 28.
+
+Visual review of the before/after sheets (by Claude, not by a professional
+retoucher): corrections are mild and mostly plausible. Observed weaknesses:
+
+* Warm tungsten interior (Canon 5D III): even with warm-preservation the
+  Natural result looks noticeably cooler/greyer than the as-shot rendering.
+  The JPEG of the same scene was corrected harder (4680 K) until the
+  warm rule was extended to JPEGs (now 5160 K).
+* Canon EOS R: the white wall moves toward lavender (tint +28 vs as-shot
+  +20): grey-world over-trusts a slightly warm white wall.
+* The Panasonic G9 frame shows a corrupted magenta strip at the bottom in the
+  **baseline** too (Phase 3 RAW decode of this file, not Auto Edit) — to be
+  investigated separately.
+
+Passing tests does not mean professional editing quality; a photographer
+should review suggestions on real wedding sets before this is enabled.
+
+Throughput (deterministic, 1 job at a time): ~4 s per photo cold on 2 M1
+cores ⇒ ~68 min per 1,000 photos. On t3-class vCPUs expect slower (not
+measured). AI latency would be added per photo when enabled (not measured).
+
+## Known limitations
+
+* No wedding-photo evaluation; no professional review of results.
+* Grey-world white balance can misread coloured walls/fabrics; warm scenes
+  can still lose some intended warmth.
+* RENDERING_PREVIEW and QUALITY_CHECK are not separate visible statuses (one
+  processor call); their timings are recorded in metrics.
+* The rate limiter is per backend process (fine for one backend container).
+* Filmstrip counts (Edited/Unedited) refresh on reload, not instantly after
+  Apply (Phase 6 behaviour).
+* No real AI provider test: adapter verified against a local stub only.
+
+## Deploy and rollback (after approval)
+
+**Deploy (deterministic only):**
+1. `docker exec pruview-backend node prisma/apply-ai-editor-migration.js`
+2. Rebuild processor and backend (new endpoints; backend adds `@anthropic-ai/sdk`).
+3. Set `EDITOR_AUTO_EDIT_ENABLED=true` (leave `EDITOR_AI_PROVIDER=none`).
+
+**Enabling an external AI provider** additionally needs: approval of the
+provider's privacy/retention terms (consider a zero-data-retention
+agreement), an API key in the server environment only,
+`EDITOR_AI_PROVIDER=anthropic`, `EDITOR_AI_EXTERNAL_ENABLED=true`, and spend
+limits reviewed (`EDITOR_AI_MAX_SPEND_USD_PER_STUDIO_PER_MONTH`) and set in
+the provider console.
+
+**Rollback:** `EDITOR_AUTO_EDIT_ENABLED=false` (or `EDITOR_AI_PROVIDER=none`)
+and recreate the backend. All rows are additive; suggestion previews live
+under `edited-previews/` and expire by retention.

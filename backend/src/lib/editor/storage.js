@@ -150,7 +150,16 @@ async function deleteEditedPreview(key) {
   await s3().send(new DeleteObjectCommand({ Bucket: cfg().bucket, Key: key }))
 }
 
+// Deletes an Auto Edit suggestion preview only (never originals/baselines/recipe renders).
+const AUTO_KEY = /^\d+\/\d+\/edited-previews\/\d+\/auto-[0-9a-f-]{36}\.jpg$/
+async function deleteAutoPreview(key) {
+  if (!AUTO_KEY.test(key)) throw new Error('Refusing to delete a non auto-preview key.')
+  const { DeleteObjectCommand } = require('@aws-sdk/client-s3')
+  await s3().send(new DeleteObjectCommand({ Bucket: cfg().bucket, Key: key }))
+}
+
 module.exports = {
+  deleteAutoPreview,
   verifyObjectSha256,
   deleteEditedPreview,
   isConfigured, presignPut, presignGet, createMultipart, presignPart, listParts,

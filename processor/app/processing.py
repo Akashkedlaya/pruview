@@ -289,6 +289,12 @@ def _child(kind: str, payload: dict, settings: Settings, conn) -> None:
             result = run_edit_job(EditJob(**payload), settings)
         elif kind == "full":
             result = run_full_render_job(FullRenderJob(**payload), settings)
+        elif kind == "auto_analyse":
+            from .editing.autoedit import AnalyseJob, run_auto_analyse
+            result = run_auto_analyse(AnalyseJob(**payload), settings)
+        elif kind == "auto_propose":
+            from .editing.autoedit import ProposeJob, run_auto_propose
+            result = run_auto_propose(ProposeJob(**payload), settings)
         elif kind == "interactive":
             from .editing.interactive import InteractiveJob, run_interactive
             result = run_interactive(InteractiveJob(**payload), settings)
@@ -309,7 +315,8 @@ _CTX = mp.get_context("forkserver")
 # Import heavy modules once in the (single-threaded) fork server; every job
 # is still a brand-new process whose memory is freed when it exits.
 _CTX.set_forkserver_preload(["app.processing", "app.decode", "app.metadata", "app.preview", "app.storage", "app.editing.pipeline", "app.editing.fullres", "app.editing.output",
-                             "app.editing.source", "app.editing.interactive", "app.editing.cache", "numpy", "rawpy", "cv2", "PIL.Image", "boto3"])
+                             "app.editing.source", "app.editing.interactive", "app.editing.cache",
+                             "app.editing.analysis", "app.editing.autoedit", "numpy", "rawpy", "cv2", "PIL.Image", "boto3"])
 
 
 def run_isolated(kind: str, payload: dict, settings: Settings, cancel=None) -> dict:

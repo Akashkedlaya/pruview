@@ -17,6 +17,8 @@ const prisma = require('../prisma')
 const C = require('./config')
 const processor = require('./processorClient')
 const storage = require('./storage')
+const autoedit = require('./autoedit')
+const aiVision = require('./aiVision')
 
 const WORKER_ID = `${os.hostname()}:${process.pid}:${crypto.randomBytes(3).toString('hex')}`
 
@@ -75,17 +77,19 @@ async function retryFailedPhotos(projectId, photoId = null) {
 // ── claim / execute ─────────────────────────────────────────────────────
 
 // lane: 'standard' (previews, reference checks, edited previews), 'full'
-// (full-resolution renders) or 'any'. Lanes let full renders run with their
+// (full-resolution renders), 'auto' (Phase 7 Auto Edit) or 'any'. Lanes let full renders run with their
 // own concurrency and lease without ever taking a preview slot.
 async function claimNext(workerId = WORKER_ID, lane = 'any') {
   const cfg = C.load()
-  const leaseSeconds = (lane === 'full' ? cfg.fullRenderTimeoutSeconds : cfg.processingJobTimeoutSeconds) + 90
-  const fullOnly = lane === 'full', standardOnly = lane === 'standard'
+  const leaseSeconds = cfg.processingJobTimeoutSeconds + 90
+  // Auto Edit = up to two processor calls plus the AI call (with its retries).
+  const autoLease = 2 * cfg.autoEditTimeoutSeconds + 2 * cfg.aiTimeoutSeconds * (cfg.aiMaxRetries + 1) + 90
+  const fullOnly = lane === 'full', standardOnly = lane === 'standard', autoOnly = lane === 'auto'
   const rows = await prisma.$queryRaw`
     UPDATE "ProcessingJob" j
     SET status = 'RUNNING', attempts = j.attempts + 1, "workerId" = ${workerId},
-        "leaseExpiresAt" = now() + make_interval(secs => CASE WHEN j.kind = 'PHOTO_FULL_RENDER'
-                                                              THEN ${cfg.fullRenderTimeoutSeconds + 90}
+        "leaseExpiresAt" = now() + make_interval(secs => CASE WHEN j.kind = 'PHOTO_FULL_RENDER' THEN ${cfg.fullRenderTimeoutSeconds + 90}
+                                                              WHEN j.kind = 'PHOTO_AUTO_EDIT' THEN ${autoLease}
                                                               ELSE ${leaseSeconds} END),
         "startedAt" = now(), "updatedAt" = now()
     WHERE j.id = (
@@ -93,7 +97,8 @@ async function claimNext(workerId = WORKER_ID, lane = 'any') {
       WHERE ((status = 'QUEUED' AND "runAfter" <= now())
          OR (status = 'RUNNING' AND "leaseExpiresAt" < now()))      -- interrupted (worker died)
         AND (NOT ${fullOnly} OR kind = 'PHOTO_FULL_RENDER')
-        AND (NOT ${standardOnly} OR kind <> 'PHOTO_FULL_RENDER')
+        AND (NOT ${autoOnly} OR kind = 'PHOTO_AUTO_EDIT')
+        AND (NOT ${standardOnly} OR kind NOT IN ('PHOTO_FULL_RENDER', 'PHOTO_AUTO_EDIT'))
       ORDER BY "runAfter", "createdAt"
       FOR UPDATE SKIP LOCKED
       LIMIT 1)
@@ -377,6 +382,223 @@ async function runFullRenderJob(job) {
   return ok ? 'succeeded' : 'stale'
 }
 
+
+// ── Phase 7: Auto Edit ──────────────────────────────────────────────────
+//
+// QUEUED → ANALYSING (deterministic analysis; AI vision assessment if enabled)
+//        → GENERATING_RECIPE (processor: decision engine, recipe validation,
+//          render, quality check, ≤1 corrective pass, suggestion preview)
+//        → VALIDATING_RECIPE (independent backend check of the recipe against
+//          the schema and the mode's automatic limits)
+//        → SUGGESTION_READY | NEEDS_REVIEW | FAILED   (or CANCELLED at any stage)
+// A suggestion is never applied or approved automatically.
+
+const ACTIVE_AUTO = ['QUEUED', 'ANALYSING', 'GENERATING_RECIPE', 'VALIDATING_RECIPE']
+const autoKeyFor = (adminId, projectId, photoId, id) => `${adminId}/${projectId}/edited-previews/${photoId}/auto-${id}.jpg`
+
+async function enqueueAutoEdit(projectId, autoEditId) {
+  const max = C.load().autoEditMaxAttempts
+  return prisma.$executeRaw`
+    INSERT INTO "ProcessingJob" (id, "projectId", kind, "autoEditId", "maxAttempts", "updatedAt")
+    VALUES (gen_random_uuid(), ${projectId}, 'PHOTO_AUTO_EDIT', ${autoEditId}, ${max}, now())
+    ON CONFLICT (kind, "autoEditId") DO NOTHING`
+}
+
+// Spend / request limits for the external provider. Returns a reason when blocked.
+async function aiLimitReason(adminId, projectId, cfg) {
+  const [u] = await prisma.$queryRaw`
+    SELECT
+      (SELECT COUNT(*)::int FROM "AiUsage" WHERE "projectId" = ${projectId}) AS project,
+      (SELECT COUNT(*)::int FROM "AiUsage" WHERE "adminId" = ${adminId} AND "createdAt" > now() - interval '1 day') AS day,
+      (SELECT COALESCE(SUM("costUsd"), 0)::float8 FROM "AiUsage" WHERE "adminId" = ${adminId} AND "createdAt" >= date_trunc('month', now())) AS spend`
+  if (u.project >= cfg.aiMaxRequestsPerProject) return `the project's AI request limit (${cfg.aiMaxRequestsPerProject}) is reached`
+  if (u.day >= cfg.aiMaxRequestsPerStudioPerDay) return `the studio's daily AI request limit (${cfg.aiMaxRequestsPerStudioPerDay}) is reached`
+  if (u.spend >= cfg.aiMaxSpendUsdPerStudioPerMonth) return `the studio's monthly AI spending limit ($${cfg.aiMaxSpendUsdPerStudioPerMonth}) is reached`
+  return null
+}
+
+async function recordUsage({ ae, status, res, err, cfg }) {
+  const usage = res?.usage || err?.usage
+  if (!usage && status !== 'FAILED') return
+  await prisma.aiUsage.create({ data: {
+    adminId: ae.adminId, projectId: ae.projectId, photoId: ae.photoId, autoEditId: ae.id,
+    provider: res?.provider || cfg.aiProvider, model: res?.model || err?.model || cfg.aiModel, promptVersion: aiVision.PROMPT_VERSION,
+    status, inputTokens: usage?.inputTokens || 0, outputTokens: usage?.outputTokens || 0,
+    costUsd: (res?.costUsd ?? err?.costUsd ?? 0).toFixed(6), latencyMs: res?.latencyMs ?? err?.latencyMs ?? null, errorCode: err?.code || null,
+  } })
+}
+
+// Moves the run to the next stage unless it was cancelled meanwhile.
+async function autoStage(id, status) {
+  const n = await prisma.photoAutoEdit.updateMany({ where: { id, status: { in: ACTIVE_AUTO } }, data: { status } })
+  return n.count === 1
+}
+
+async function finishCancelled(job, ae, previewKey) {
+  if (previewKey) await storage.deleteAutoPreview(previewKey).catch(() => {})
+  await prisma.$transaction(tx => fenced(tx, job, { status: 'SUCCEEDED', finishedAt: new Date(), lastErrorCode: 'CANCELLED', leaseExpiresAt: null }))
+  return 'cancelled'
+}
+
+const META_FOR_ANALYSIS = ['cameraMake', 'cameraModel', 'camera', 'lens', 'iso', 'aperture', 'shutterSeconds', 'shutterText', 'focalLengthMm', 'orientation', 'width', 'height']
+
+async function runAutoEditJob(job) {
+  const cfg = C.load()
+  const ae = await prisma.photoAutoEdit.findUnique({
+    where: { id: job.autoEditId },
+    include: { photo: { select: { id: true, s3Key: true, extension: true, status: true, photoMetadata: true } } },
+  })
+  if (!ae || !ae.photo || ae.photo.status !== 'UPLOADED') {
+    await prisma.$transaction(tx => fenced(tx, job, { status: 'FAILED', finishedAt: new Date(), lastError: 'Photo no longer available.', lastErrorCode: 'NOT_AVAILABLE' }))
+    if (ae) await prisma.photoAutoEdit.updateMany({ where: { id: ae.id, status: { in: ACTIVE_AUTO } }, data: { status: 'FAILED', error: 'Photo no longer available.', errorCode: 'NOT_AVAILABLE', completedAt: new Date() } })
+    return 'failed'
+  }
+  if (ae.status === 'CANCELLED') return finishCancelled(job, ae)
+  const started = Date.now()
+  const metrics = { attempt: job.attempts }
+  const src = { sourceKey: ae.photo.s3Key, extension: ae.photo.extension }
+  const meta = Object.fromEntries(Object.entries(ae.photo.photoMetadata || {}).filter(([k]) => META_FOR_ANALYSIS.includes(k)))
+  const prov = aiVision.describeProvider(cfg)
+  let previewKey = null
+  try {
+    if (!(await autoStage(ae.id, 'ANALYSING'))) return finishCancelled(job, ae)
+
+    // 1. Deterministic analysis (cached per original + analysis version).
+    let analysis = await prisma.photoAnalysis.findUnique({ where: { photoId_sourceKey_analysisVersion: { photoId: ae.photoId, sourceKey: ae.sourceKey, analysisVersion: autoedit.ANALYSIS_VERSION } } })
+    const cachedAssessment = sha => prisma.aiAssessment.findUnique({ where: { photoId_sourceSha256_analysisVersion_provider_model_promptVersion: {
+      photoId: ae.photoId, sourceSha256: sha, analysisVersion: autoedit.ANALYSIS_VERSION, provider: prov.provider, model: prov.model, promptVersion: aiVision.PROMPT_VERSION } } })
+    let assessmentRow = prov.enabled && analysis ? await cachedAssessment(analysis.sourceSha256) : null
+    let aiPreview = null, aiContext = null
+    if (!analysis || (prov.enabled && !assessmentRow)) {
+      const t = Date.now()
+      const r = await processor.autoAnalyse({ jobId: job.id, ...src, metadata: meta, includePreview: prov.enabled })
+      metrics.analyseMs = Date.now() - t
+      metrics.processorAnalyse = r.metrics
+      aiPreview = r.aiPreview || null
+      aiContext = r.aiContext || null
+      if (!analysis) {
+        analysis = await prisma.photoAnalysis.upsert({
+          where: { photoId_sourceKey_analysisVersion: { photoId: ae.photoId, sourceKey: ae.sourceKey, analysisVersion: r.analysisVersion } },
+          create: { photoId: ae.photoId, projectId: ae.projectId, sourceKey: ae.sourceKey, sourceSha256: r.sourceSha256, analysisVersion: r.analysisVersion,
+                    result: r.analysis, durationMs: r.metrics?.totalMs ?? null },
+          update: {},
+        })
+      }
+      if (prov.enabled && !assessmentRow) assessmentRow = await cachedAssessment(analysis.sourceSha256)
+    } else {
+      metrics.analysisCache = 'hit'
+    }
+
+    // 2. AI vision assessment (optional; cached; limited; untrusted → validated).
+    let assessment = null, aiNote = null
+    if (prov.enabled) {
+      if (assessmentRow) {
+        assessment = assessmentRow.assessment
+        metrics.aiCache = 'hit'
+      } else {
+        const limited = aiLimitReason(ae.adminId, ae.projectId, cfg)
+        const reason = await limited
+        if (reason) {
+          aiNote = `AI assessment skipped: ${reason}. Deterministic auto-correction was used.`
+        } else {
+          try {
+            const res = await aiVision.assess({ image: aiPreview, context: aiContext }, cfg)
+            await recordUsage({ ae, status: 'SUCCEEDED', res, cfg })
+            assessmentRow = await prisma.aiAssessment.upsert({
+              where: { photoId_sourceSha256_analysisVersion_provider_model_promptVersion: {
+                photoId: ae.photoId, sourceSha256: analysis.sourceSha256, analysisVersion: autoedit.ANALYSIS_VERSION, provider: prov.provider, model: prov.model, promptVersion: res.promptVersion } },
+              create: { photoId: ae.photoId, projectId: ae.projectId, sourceSha256: analysis.sourceSha256, analysisVersion: autoedit.ANALYSIS_VERSION,
+                        provider: prov.provider, model: prov.model, promptVersion: res.promptVersion, assessment: res.assessment,
+                        inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, costUsd: res.costUsd.toFixed(6), latencyMs: res.latencyMs, attempts: res.attempts },
+              update: {},
+            })
+            assessment = res.assessment
+            metrics.aiMs = res.latencyMs
+            metrics.aiAttempts = res.attempts
+            metrics.aiUsage = res.usage
+            metrics.aiCostUsd = res.costUsd
+          } catch (err) {
+            if (!(err instanceof aiVision.AiError)) throw err
+            const status = err.code === 'AI_INVALID_RESPONSE' ? 'INVALID' : err.code === 'AI_REFUSED' ? 'REFUSED' : 'FAILED'
+            await recordUsage({ ae, status, err, cfg }).catch(() => {})
+            metrics.aiError = err.code
+            if (!cfg.aiFallbackDeterministic) throw Object.assign(new Error(`AI assessment failed: ${err.message}`), { code: err.code, retryable: err.retryable })
+            aiNote = `AI assessment unavailable (${err.message}) — deterministic auto-correction was used.`
+          }
+        }
+      }
+    }
+
+    // 3. Recipe, render, quality check (processor).
+    if (!(await autoStage(ae.id, 'GENERATING_RECIPE'))) return finishCancelled(job, ae)
+    previewKey = autoKeyFor(ae.adminId, ae.projectId, ae.photoId, crypto.randomUUID())   // unique per attempt: a lost lease never deletes another attempt's output
+    const t = Date.now()
+    const p = await processor.autoPropose({ jobId: job.id, ...src, outputKey: previewKey, mode: autoedit.modeConfig(ae.mode),
+      analysis: analysis.result, assessment })
+    metrics.proposeMs = Date.now() - t
+    metrics.processorPropose = p.metrics
+
+    // 4. Independent validation here (schema + automatic limits).
+    if (!(await autoStage(ae.id, 'VALIDATING_RECIPE'))) return finishCancelled(job, ae, previewKey)
+    const check = autoedit.checkAutoRecipe(p.recipe, ae.mode)
+    if (!check.ok) throw Object.assign(new Error(`Generated recipe rejected: ${check.errors.slice(0, 3).join('; ')}`), { code: 'RECIPE_REJECTED', retryable: false })
+
+    const warnings = [...(aiNote ? [aiNote] : []), ...(assessment?.warnings || []), ...p.warnings]
+    const reviewReasons = [...p.reviewReasons]
+    const needsReview = p.needsReview
+    const duration = Date.now() - started
+    const ok = await prisma.$transaction(async tx => {
+      if (!(await fenced(tx, job, { status: 'SUCCEEDED', finishedAt: new Date(), leaseExpiresAt: null, lastError: null, lastErrorCode: null,
+        metrics: { ...metrics, backendMs: duration } }))) return false
+      const n = await tx.photoAutoEdit.updateMany({ where: { id: ae.id, status: 'VALIDATING_RECIPE' }, data: {
+        status: needsReview ? 'NEEDS_REVIEW' : 'SUGGESTION_READY', editingMode: assessment ? 'ai_assisted' : 'deterministic',
+        sourceSha256: analysis.sourceSha256, analysisId: analysis.id, assessmentId: assessmentRow?.id ?? null,
+        aiProvider: assessment ? prov.provider : null, aiModel: assessment ? prov.model : null, promptVersion: assessment ? aiVision.PROMPT_VERSION : null,
+        recipe: check.recipe, decisions: p.decisions, warnings, reviewReasons, needsReview, quality: p.quality,
+        previewKey, previewWidth: p.preview.width, previewHeight: p.preview.height, previewSizeBytes: p.preview.sizeBytes,
+        decisionVersion: p.decisionVersion, engineVersion: p.engineVersion, durationMs: duration,
+        metrics: { ...metrics, backendMs: duration }, usage: metrics.aiUsage ?? null, costUsd: metrics.aiCostUsd != null ? metrics.aiCostUsd.toFixed(6) : null,
+        error: null, errorCode: null, completedAt: new Date() } })
+      return n.count === 1
+    })
+    if (!ok) {
+      await storage.deleteAutoPreview(previewKey).catch(() => {})
+      return 'stale'
+    }
+    await applyAutoRetention(ae.photoId).catch(e => console.warn(`[editor-jobs] auto retention skipped: ${e.message}`))
+    return 'succeeded'
+  } catch (err) {
+    if (previewKey) await storage.deleteAutoPreview(previewKey).catch(() => {})
+    return failOrRetry(job, err, (tx, retry, message) => tx.photoAutoEdit.updateMany({
+      where: { id: ae.id, status: { in: ACTIVE_AUTO } },
+      data: retry
+        ? { status: 'QUEUED', retryCount: { increment: 1 }, error: `Retrying after error: ${message}`, errorCode: err.code || null }
+        : { status: 'FAILED', error: message, errorCode: err.code || null, completedAt: new Date(), durationMs: Date.now() - started, metrics },
+    }))
+  }
+}
+
+// Keeps the newest N suggestion previews per photo (recipes and records stay).
+async function applyAutoRetention(photoId) {
+  const keep = C.load().autoEditPreviewRetention
+  const rows = await prisma.photoAutoEdit.findMany({ where: { photoId, previewKey: { not: null } }, orderBy: { createdAt: 'desc' }, select: { id: true, previewKey: true } })
+  for (const r of rows.slice(keep)) {
+    await storage.deleteAutoPreview(r.previewKey)
+    await prisma.photoAutoEdit.update({ where: { id: r.id }, data: { previewKey: null } })
+  }
+}
+
+async function cancelAutoEdit(id) {
+  return prisma.$transaction(async tx => {
+    const n = await tx.photoAutoEdit.updateMany({ where: { id, status: { in: ACTIVE_AUTO } }, data: { status: 'CANCELLED', completedAt: new Date() } })
+    if (n.count) {
+      await tx.processingJob.updateMany({ where: { autoEditId: id, status: 'QUEUED' },
+        data: { status: 'FAILED', lastErrorCode: 'CANCELLED', lastError: 'Cancelled by the photographer.', finishedAt: new Date() } })
+    }
+    return n.count
+  })
+}
+
 async function renderSummary(projectId) {
   const rows = await prisma.$queryRaw`
     SELECT status, COUNT(*)::int AS n FROM "PhotoRender" WHERE "projectId" = ${projectId} GROUP BY status`
@@ -414,10 +636,15 @@ async function execute(job) {
     if (job.kind === 'PHOTO_FULL_RENDER') {
       return failOrRetry(job, err, tx => tx.photoRender.update({ where: { id: job.renderId }, data: { status: 'RENDER_FAILED', error: err.message } }))
     }
+    if (job.kind === 'PHOTO_AUTO_EDIT') {
+      return failOrRetry(job, err, tx => tx.photoAutoEdit.updateMany({ where: { id: job.autoEditId, status: { in: ACTIVE_AUTO } },
+        data: { status: 'FAILED', error: err.message, errorCode: err.code, completedAt: new Date() } }))
+    }
     return failOrRetry(job, err, tx => tx.referenceImage.update({ where: { id: job.referenceId }, data: { validationStatus: 'INVALID', validationError: err.message } }))
   }
   if (job.kind === 'PHOTO_EDIT_RENDER') return runEditJob(job)
   if (job.kind === 'PHOTO_FULL_RENDER') return runFullRenderJob(job)
+  if (job.kind === 'PHOTO_AUTO_EDIT') return runAutoEditJob(job)
   return job.kind === 'PHOTO_PREVIEW' ? runPhotoJob(job) : runReferenceJob(job)
 }
 
@@ -435,7 +662,7 @@ async function runUntilIdle({ workerId = WORKER_ID, limit = 1000 } = {}) {
 // ── background runner ───────────────────────────────────────────────────
 
 class JobRunner {
-  constructor() { this.timer = null; this.inFlight = 0; this.inFlightFull = 0; this.stopping = false }
+  constructor() { this.timer = null; this.inFlight = 0; this.inFlightFull = 0; this.inFlightAuto = 0; this.stopping = false }
 
   start() {
     const cfg = C.load()
@@ -464,12 +691,21 @@ class JobRunner {
         .catch(err => console.error(`[editor-jobs] full render ${job.id} crashed: ${err.message}`))
         .finally(() => { this.inFlightFull-- })
     }
+    // Auto Edit lane (Phase 7): its own small concurrency.
+    while (!this.stopping && cfg.autoEditEnabled && this.inFlightAuto < cfg.autoEditConcurrency) {
+      const job = await claimNext(WORKER_ID, 'auto')
+      if (!job) break
+      this.inFlightAuto++
+      execute(job)
+        .catch(err => console.error(`[editor-jobs] auto edit ${job.id} crashed: ${err.message}`))
+        .finally(() => { this.inFlightAuto-- })
+    }
   }
 
   async stop() {
     this.stopping = true
     clearInterval(this.timer)
-    while (this.inFlight > 0 || this.inFlightFull > 0) await new Promise(r => setTimeout(r, 100))
+    while (this.inFlight > 0 || this.inFlightFull > 0 || this.inFlightAuto > 0) await new Promise(r => setTimeout(r, 100))
   }
 }
 
@@ -512,4 +748,5 @@ module.exports = {
   JobRunner, backoffSeconds, previewKeyFor,
   enqueueRender, retryRender, applyRetention, editedKeyFor,
   enqueueFullRender, retryFullRender, renderSummary, fullKeyFor,
+  enqueueAutoEdit, cancelAutoEdit, autoKeyFor, applyAutoRetention, ACTIVE_AUTO,
 }

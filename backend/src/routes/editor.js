@@ -22,6 +22,8 @@ const { deriveProjectStatus, missingRequiredCategories } = require('../lib/edito
 const jobs = require('../lib/editor/jobs')
 const recipes = require('../lib/editor/recipe')
 const processor = require('../lib/editor/processorClient')
+const autoedit = require('../lib/editor/autoedit')
+const aiVision = require('../lib/editor/aiVision')
 
 const router = express.Router()
 // Registering a few thousand photos in one request needs more than the
@@ -256,6 +258,7 @@ router.get('/config', (req, res) => {
     fullRenderEnabled: c.processingEnabled && c.editingEnabled && c.fullRenderEnabled,
     fullRenderJpegQuality: c.fullRenderJpegQuality,
     workspaceEnabled: c.processingEnabled && c.editingEnabled && c.workspaceEnabled,
+    autoEditEnabled: c.processingEnabled && c.editingEnabled && c.workspaceEnabled && c.autoEditEnabled,
   })
 })
 
@@ -1196,6 +1199,243 @@ router.post('/projects/:projectId/photos/:photoId/review', h(async (req, res) =>
   })
   const { version } = await currentVersion(photo.id)
   res.json({ review: await reviewState(photo.id, version?.version ?? 0), currentVersion: version?.version ?? 0 })
+}))
+
+// ── Phase 7: Auto Edit ──────────────────────────────────────────────────
+//
+// A run produces a SUGGESTION (validated recipe + preview + quality report).
+// Nothing is applied until the photographer applies it; applying creates a
+// normal recipe version (source 'auto') through saveVersion — the same
+// optimistic-concurrency check, the same history, and the same approval
+// invalidation as a manual edit. Auto Edit never approves a photo.
+
+function requireAutoEdit() {
+  const c = C.load()
+  if (!(c.processingEnabled && c.editingEnabled && c.workspaceEnabled && c.autoEditEnabled)) throw new HttpError(409, 'Auto Edit is not switched on yet.')
+}
+
+const AUTO_DONE = ['SUGGESTION_READY', 'NEEDS_REVIEW']
+
+function asShotRefOf(ae) {
+  const s = ae.analysis?.result?.sensor
+  if (!s) return null
+  if (s.kind === 'raster') return { temperature: 6504, tint: 0 }
+  return s.asShot?.temperature ? { temperature: s.asShot.temperature, tint: s.asShot.tint || 0 } : null
+}
+
+function autoEditJson(ae, currentVersionNumber) {
+  if (!ae) return null
+  const an = ae.analysis?.result
+  const as = ae.assessment?.assessment
+  return {
+    id: ae.id, photoId: ae.photoId, mode: ae.mode, modeLabel: autoedit.MODES[ae.mode]?.label ?? ae.mode,
+    editingMode: ae.editingMode, status: ae.status, outcome: ae.outcome,
+    startingVersion: ae.startingVersion, currentVersion: currentVersionNumber,
+    stale: currentVersionNumber != null && currentVersionNumber !== ae.startingVersion && ae.appliedVersion !== currentVersionNumber,
+    recipe: ae.recipe, summary: ae.recipe ? autoedit.summarise(ae.recipe) : [], asShot: asShotRefOf(ae),
+    decisions: ae.decisions || [], warnings: ae.warnings || [], reviewReasons: ae.reviewReasons || [], needsReview: ae.needsReview,
+    quality: ae.quality ? { ok: ae.quality.ok, issues: ae.quality.issues, checks: ae.quality.checks, passes: ae.quality.passes, correction: ae.quality.correction } : null,
+    analysis: an ? { indicators: an.indicators, orientation: an.orientation, sensor: { sensorClippedPct: an.sensor.sensorClippedPct, aboveWhitePct: an.sensor.aboveWhitePct, dynamicRangeEv: an.sensor.dynamicRangeEv, asShot: an.sensor.asShot },
+      rendered: { clipping: an.rendered.clipping, lightness: an.rendered.lightness, contrast: an.rendered.contrast, cast: an.rendered.colour.cast, noiseSigma: an.rendered.detail.noiseSigma } } : null,
+    assessment: as ? { scene: as.scene, lighting: as.lighting, style: as.style, peoplePresent: as.peoplePresent, issues: as.issues, explanations: as.explanations, confidence: as.confidence } : null,
+    aiProvider: ae.aiProvider, aiModel: ae.aiModel, promptVersion: ae.promptVersion,
+    analysisVersion: ae.analysisVersion, decisionVersion: ae.decisionVersion, engineVersion: ae.engineVersion,
+    preview: ae.previewKey ? { width: ae.previewWidth, height: ae.previewHeight, sizeBytes: ae.previewSizeBytes } : null,
+    appliedVersion: ae.appliedVersion, appliedStrength: ae.appliedStrength, appliedAt: ae.appliedAt, rejectedAt: ae.rejectedAt,
+    durationMs: ae.durationMs, retryCount: ae.retryCount, costUsd: ae.costUsd != null ? Number(ae.costUsd) : null, usage: ae.usage,
+    metrics: ae.metrics, error: ae.error, errorCode: ae.errorCode, createdAt: ae.createdAt, completedAt: ae.completedAt,
+  }
+}
+
+const AUTO_INCLUDE = { analysis: { select: { result: true } }, assessment: { select: { assessment: true } } }
+
+async function loadAutoEdit(req, project) {
+  const ae = await prisma.photoAutoEdit.findFirst({ where: { id: String(req.params.autoEditId), projectId: project.id }, include: AUTO_INCLUDE })
+  if (!ae) throw new HttpError(404, 'Auto Edit not found.')
+  return ae
+}
+
+// Creates (or reuses) one Auto Edit run for a photo. Idempotent: an active
+// run is returned as is; a finished, still-pending suggestion for the same
+// mode, starting version and engine/provider is reused unless force=true.
+async function requestAutoEdit({ project, photo, mode, force, userId }) {
+  if (photo.status !== 'UPLOADED') return { error: 'Only uploaded photos can be auto-edited.' }
+  const cfg = C.load()
+  const prov = aiVision.describeProvider(cfg)
+  const { version } = await currentVersion(photo.id)
+  const starting = version?.version ?? 0
+  const active = await prisma.photoAutoEdit.findFirst({ where: { photoId: photo.id, status: { in: jobs.ACTIVE_AUTO } }, include: AUTO_INCLUDE })
+  if (active) return { autoEdit: active, created: false, currentVersion: starting }
+  if (!force) {
+    const reuse = await prisma.photoAutoEdit.findFirst({
+      where: { photoId: photo.id, mode, startingVersion: starting, status: { in: AUTO_DONE }, outcome: 'PENDING', decisionVersion: autoedit.DECISION_VERSION,
+               analysisVersion: autoedit.ANALYSIS_VERSION, editingMode: prov.enabled ? 'ai_assisted' : 'deterministic', previewKey: { not: null } },
+      orderBy: { createdAt: 'desc' }, include: AUTO_INCLUDE })
+    if (reuse) return { autoEdit: reuse, created: false, currentVersion: starting }
+  }
+  const id = crypto.randomUUID()
+  try {
+    await prisma.photoAutoEdit.create({ data: {
+      id, adminId: project.adminId, projectId: project.id, photoId: photo.id, mode, editingMode: prov.enabled ? 'ai_assisted' : 'deterministic',
+      startingVersion: starting, sourceKey: photo.s3Key, analysisVersion: autoedit.ANALYSIS_VERSION, decisionVersion: autoedit.DECISION_VERSION,
+      engineVersion: recipes.ENGINE_VERSION, createdById: userId,
+    } })
+  } catch (err) {
+    // Lost a race with another request for the same photo (partial unique index).
+    if (err?.code === 'P2002' || /PhotoAutoEdit_one_active_per_photo/.test(String(err?.message))) {
+      const a = await prisma.photoAutoEdit.findFirst({ where: { photoId: photo.id, status: { in: jobs.ACTIVE_AUTO } }, include: AUTO_INCLUDE })
+      if (a) return { autoEdit: a, created: false, currentVersion: starting }
+    }
+    throw err
+  }
+  await jobs.enqueueAutoEdit(project.id, id)
+  return { autoEdit: await prisma.photoAutoEdit.findUnique({ where: { id }, include: AUTO_INCLUDE }), created: true, currentVersion: starting }
+}
+
+function parseMode(v) {
+  const mode = v == null ? autoedit.DEFAULT_MODE : String(v)
+  if (!autoedit.MODES[mode]) throw new HttpError(400, `mode must be one of ${Object.keys(autoedit.MODES).join(', ')}.`)
+  return mode
+}
+
+// GET /auto-edit/config — modes, provider status (never credentials).
+router.get('/auto-edit/config', h(async (req, res) => {
+  const c = C.load()
+  res.json({
+    enabled: c.processingEnabled && c.editingEnabled && c.workspaceEnabled && c.autoEditEnabled,
+    modes: autoedit.publicModes(), defaultMode: autoedit.DEFAULT_MODE,
+    ai: aiVision.describeProvider(c), maxBatch: c.autoEditMaxBatch,
+    versions: { analysis: autoedit.ANALYSIS_VERSION, decision: autoedit.DECISION_VERSION, prompt: aiVision.PROMPT_VERSION, engine: recipes.ENGINE_VERSION },
+  })
+}))
+
+// GET .../photos/:photoId/auto-edits — recent runs (newest first).
+router.get('/projects/:projectId/photos/:photoId/auto-edits', h(async (req, res) => {
+  requireAutoEdit()
+  const { photo } = await loadEditablePhoto(req)
+  const { version } = await currentVersion(photo.id)
+  const rows = await prisma.photoAutoEdit.findMany({ where: { photoId: photo.id }, orderBy: { createdAt: 'desc' }, take: 10, include: AUTO_INCLUDE })
+  res.json({ currentVersion: version?.version ?? 0, autoEdits: rows.map(r => autoEditJson(r, version?.version ?? 0)) })
+}))
+
+// POST .../photos/:photoId/auto-edits — { mode?, force? } → 202 (queued) / 200 (existing).
+router.post('/projects/:projectId/photos/:photoId/auto-edits', h(async (req, res) => {
+  requireAutoEdit()
+  const { project, photo } = await loadEditablePhoto(req)
+  const r = await requestAutoEdit({ project, photo, mode: parseMode(req.body?.mode), force: req.body?.force === true, userId: req.user.id })
+  if (r.error) throw new HttpError(409, r.error)
+  res.status(r.created ? 202 : 200).json({ created: r.created, autoEdit: autoEditJson(r.autoEdit, r.currentVersion) })
+}))
+
+// POST .../auto-edits — { photoIds, mode? } small development batches (≤ EDITOR_AUTO_EDIT_MAX_BATCH).
+router.post('/projects/:projectId/auto-edits', h(async (req, res) => {
+  requireAutoEdit()
+  const project = await loadProject(req)
+  const max = C.load().autoEditMaxBatch
+  const ids = req.body?.photoIds
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > max || !ids.every(n => Number.isInteger(n) && n > 0)) {
+    throw new HttpError(400, `photoIds must be 1–${max} photo ids.`)
+  }
+  const mode = parseMode(req.body?.mode)
+  const photos = await prisma.projectPhoto.findMany({ where: { projectId: project.id, id: { in: [...new Set(ids)] } } })
+  const results = []
+  for (const photo of photos) {
+    const r = await requestAutoEdit({ project, photo, mode, force: false, userId: req.user.id })
+    results.push(r.error ? { photoId: photo.id, error: r.error } : { photoId: photo.id, created: r.created, autoEdit: autoEditJson(r.autoEdit, r.currentVersion) })
+  }
+  const found = new Set(photos.map(p => p.id))
+  for (const pid of ids) if (!found.has(pid)) results.push({ photoId: pid, error: 'Photo not found.' })
+  res.status(202).json({ results })
+}))
+
+// GET .../auto-edits/:autoEditId
+router.get('/projects/:projectId/auto-edits/:autoEditId', h(async (req, res) => {
+  requireAutoEdit()
+  const project = await loadProject(req)
+  const ae = await loadAutoEdit(req, project)
+  const { version } = await currentVersion(ae.photoId)
+  res.json({ autoEdit: autoEditJson(ae, version?.version ?? 0) })
+}))
+
+// GET .../auto-edits/:autoEditId/preview-url — signed URL of the suggestion preview.
+router.get('/projects/:projectId/auto-edits/:autoEditId/preview-url', h(async (req, res) => {
+  requireAutoEdit()
+  const project = await loadProject(req)
+  const ae = await loadAutoEdit(req, project)
+  if (!ae.previewKey) throw new HttpError(409, 'This suggestion has no preview (not finished, or expired).')
+  res.json({ url: await storage.presignGet(ae.previewKey, `auto-edit-${ae.id.slice(0, 8)}.jpg`), expiresIn: C.load().previewTtlSeconds })
+}))
+
+// POST .../auto-edits/:autoEditId/cancel
+router.post('/projects/:projectId/auto-edits/:autoEditId/cancel', h(async (req, res) => {
+  requireAutoEdit()
+  const project = await loadProject(req)
+  const ae = await loadAutoEdit(req, project)
+  const n = await jobs.cancelAutoEdit(ae.id)
+  if (!n) throw new HttpError(409, 'Only a queued or running Auto Edit can be cancelled.')
+  const { version } = await currentVersion(ae.photoId)
+  res.json({ autoEdit: autoEditJson(await loadAutoEdit(req, project), version?.version ?? 0) })
+}))
+
+// POST .../auto-edits/:autoEditId/reject
+router.post('/projects/:projectId/auto-edits/:autoEditId/reject', h(async (req, res) => {
+  requireAutoEdit()
+  const project = await loadProject(req)
+  const ae = await loadAutoEdit(req, project)
+  if (!AUTO_DONE.includes(ae.status)) throw new HttpError(409, 'Only a finished suggestion can be rejected.')
+  if (ae.outcome !== 'APPLIED') await prisma.photoAutoEdit.update({ where: { id: ae.id }, data: { outcome: 'REJECTED', rejectedAt: new Date() } })
+  const { version } = await currentVersion(ae.photoId)
+  res.json({ autoEdit: autoEditJson(await loadAutoEdit(req, project), version?.version ?? 0) })
+}))
+
+// POST .../auto-edits/:autoEditId/apply?render=true — { strength (0–100), baseVersion, confirmReplace? }
+// Saves interpolate(neutral → suggestion, strength) as a NEW recipe version.
+// If the photo already has adjustments (made by hand or a different
+// suggestion), confirmReplace must be true — nothing is overwritten silently.
+router.post('/projects/:projectId/auto-edits/:autoEditId/apply', h(async (req, res) => {
+  requireAutoEdit()
+  const project = await loadProject(req)
+  const ae = await loadAutoEdit(req, project)
+  if (!AUTO_DONE.includes(ae.status) || !ae.recipe) throw new HttpError(409, 'This suggestion is not ready.')
+  if (ae.outcome === 'REJECTED') throw new HttpError(409, 'This suggestion was rejected. Run Auto Edit again to get a new one.')
+  const strength = req.body?.strength ?? 100
+  if (!Number.isInteger(strength) || strength < 0 || strength > 100) throw new HttpError(400, 'strength must be a whole number from 0 to 100.')
+  const baseVersion = parseBaseVersion(req.body?.baseVersion)
+  const photo = await prisma.projectPhoto.findFirst({ where: { id: ae.photoId, projectId: project.id } })
+  if (!photo || photo.status !== 'UPLOADED') throw new HttpError(409, 'This photo can no longer be edited.')
+  const { version } = await currentVersion(photo.id)
+  const neutral = JSON.stringify(recipes.neutralRecipe())
+  const hasAdjustments = version && JSON.stringify(recipes.validateRecipe(version.params).recipe ?? null) !== neutral
+  const ownVersion = version && version.source === 'auto' && ae.appliedVersion === version.version
+  if (hasAdjustments && !ownVersion && req.body?.confirmReplace !== true) {
+    throw new HttpError(409, 'This photo already has adjustments. Confirm to replace them with the Auto Edit suggestion (they stay in the history).',
+      { code: 'CONFIRM_REPLACE', currentVersion: version.version, currentSource: version.source })
+  }
+  let params
+  try { params = autoedit.applyStrength(ae.recipe, strength / 100, asShotRefOf(ae)) } catch (err) { throw new HttpError(409, err.message) }
+  const check = autoedit.checkAutoRecipe(params, ae.mode)
+  if (!check.ok) throw new HttpError(409, 'The suggestion no longer passes validation.', { errors: check.errors })
+  const label = `Auto Edit (${autoedit.MODES[ae.mode].label}${ae.editingMode === 'ai_assisted' ? ', AI-assisted' : ''}, ${strength}%)`
+  const v = await saveVersion({ project, photo, params: check.recipe, baseVersion, userId: req.user.id, label, source: 'auto' })
+  await prisma.photoAutoEdit.update({ where: { id: ae.id }, data: { outcome: 'APPLIED', appliedVersion: v.version, appliedStrength: strength, appliedAt: new Date() } })
+  if (req.query.render === 'true') await jobs.enqueueRender(project.id, v.id)
+  res.status(201).json({ current: versionJson(v), autoEdit: autoEditJson(await loadAutoEdit(req, project), v.version), review: await reviewState(photo.id, v.version) })
+}))
+
+// GET .../ai-usage — AI provider usage and cost (project, and studio this month).
+router.get('/projects/:projectId/ai-usage', h(async (req, res) => {
+  const project = await loadProject(req)
+  const c = C.load()
+  const [u] = await prisma.$queryRaw`
+    SELECT
+      (SELECT COUNT(*)::int FROM "AiUsage" WHERE "projectId" = ${project.id}) AS "projectRequests",
+      (SELECT COALESCE(SUM("costUsd"), 0)::float8 FROM "AiUsage" WHERE "projectId" = ${project.id}) AS "projectCostUsd",
+      (SELECT COALESCE(SUM("inputTokens"), 0)::int FROM "AiUsage" WHERE "projectId" = ${project.id}) AS "projectInputTokens",
+      (SELECT COALESCE(SUM("outputTokens"), 0)::int FROM "AiUsage" WHERE "projectId" = ${project.id}) AS "projectOutputTokens",
+      (SELECT COUNT(*)::int FROM "AiUsage" WHERE "adminId" = ${req.adminId} AND "createdAt" > now() - interval '1 day') AS "studioRequestsToday",
+      (SELECT COALESCE(SUM("costUsd"), 0)::float8 FROM "AiUsage" WHERE "adminId" = ${req.adminId} AND "createdAt" >= date_trunc('month', now())) AS "studioCostUsdThisMonth"`
+  res.json({ ...u, limits: { perProject: c.aiMaxRequestsPerProject, perStudioPerDay: c.aiMaxRequestsPerStudioPerDay, spendUsdPerStudioPerMonth: c.aiMaxSpendUsdPerStudioPerMonth },
+    ai: aiVision.describeProvider(c) })
 }))
 
 module.exports = router

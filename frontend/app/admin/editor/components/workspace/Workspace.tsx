@@ -10,6 +10,8 @@ import {
   type CopyGroup, type FilmPhoto, type PreviewResult, type RecipeSchema, type ReviewStatus, type SaveState, type Size, type View, type WorkspaceFilter,
 } from '../../lib/workspace'
 import AdjustPanel from './AdjustPanel'
+import AutoEditPanel from './AutoEditPanel'
+import { applyStrength, isActive, type AutoEdit, type AutoEditConfig } from '../../lib/autoedit'
 import Filmstrip from './Filmstrip'
 import Histogram from './Histogram'
 import { CopyDialog, HistoryPanel, MetadataPanel, ReferencePanel, ReviewBadge, ReviewPanel, Section, ShortcutHelp, type HistoryVersion, type ReviewState } from './Panels'
@@ -105,6 +107,17 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
   const [clipboard, setClipboard] = useState<Clipboard | null>(null)
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+
+  // ── Auto Edit (Phase 7) ──────────────────────────────────────────────
+  const [autoCfg, setAutoCfg] = useState<AutoEditConfig | null>(null)
+  const [autoRun, setAutoRun] = useState<AutoEdit | null>(null)
+  const [autoMode, setAutoMode] = useState('natural')
+  const [strength, setStrength] = useState(100)
+  const [trial, setTrialRaw] = useState(false)      // previewing a suggestion: not saved, sliders read-only
+  const trialRef = useRef(false)
+  const setTrial = (v: boolean) => { trialRef.current = v; setTrialRaw(v) }
+  const [autoError, setAutoError] = useState('')
+  const trialTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const undoStacks = useRef(new Map<number, UndoStack>())
   const [, setUndoTick] = useState(0)
   const stack = (pid: number) => { let s = undoStacks.current.get(pid); if (!s) { s = new UndoStack(); undoStacks.current.set(pid, s) } return s }
@@ -150,6 +163,7 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
     ]).then(([c, s, p]) => {
       setConfig(c); setSchema(s.schema); setNeutral(s.neutral); setReferences(p.references)
       if (!c.workspaceEnabled) setFatal('The editing workspace is not switched on yet.')
+      if (c.autoEditEnabled) editorApi<AutoEditConfig>('GET', '/auto-edit/config').then(a => { setAutoCfg(a); setAutoMode(a.defaultMode) }).catch(() => setAutoCfg(null))
     }).catch(err => setFatal((err as ApiError).status === 404 ? 'Project not found.' : (err as Error).message))
     try {
       const c = localStorage.getItem(`pv-ws-clip-${projectId}`); if (c) setClipboard(JSON.parse(c))
@@ -198,6 +212,7 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
   const loadPhoto = useCallback(async (pid: number) => {
     scheduler.cancel()
     setPreview(null); setFullRes(null); setView(FIT); setPreviewError(''); setPhotoError(''); setWs(null)
+    setTrial(false); setAutoRun(null); setAutoError(''); setStrength(100)
     if (previewUrl.current) { URL.revokeObjectURL(previewUrl.current); previewUrl.current = null }
     try {
       const t = performance.now()
@@ -210,6 +225,9 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
       dirty.current = false; pendingLabels.current = []
       ;(window as unknown as { __pvWsTimings?: unknown[] }).__pvWsTimings?.push({ photoId: pid, stateMs: Math.round(performance.now() - t) })
       if (w.photo.processingStatus !== 'PROCESSING_FAILED') scheduler.final(w.recipe.params)     // authoritative preview + histogram
+      editorApi<{ autoEdits: AutoEdit[] }>('GET', `${api}/photos/${pid}/auto-edits`)
+        .then(r => { if (pid === selectedRef.current) { setAutoRun(r.autoEdits[0] ?? null); if (r.autoEdits[0]) setAutoMode(r.autoEdits[0].mode) } })
+        .catch(() => { /* Auto Edit off or unavailable: the section stays empty */ })
     } catch (err) {
       setPhotoError((err as ApiError).status === 404 ? 'Photo not found.' : (err as Error).message)
     }
@@ -285,7 +303,7 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
   }, [queueSave, scheduler])
 
   const onCommit = useCallback((p?: RecipeParams, label?: string) => {
-    if (!schema || selectedRef.current === null) return
+    if (!schema || selectedRef.current === null || trialRef.current) return
     const next = p ?? paramsRef.current!
     const before = committedRef.current!
     if (paramsEqual(before, next)) { if (!p) scheduler.final(next); return }
@@ -296,13 +314,13 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
 
   const undo = useCallback(() => {
     const pid = selectedRef.current
-    if (pid === null || !editable) return
+    if (pid === null || !editable || trialRef.current) return
     const e = stack(pid).undo()
     if (e) apply(e.before, `Undo: ${e.label}`, 'undo')
   }, [apply, editable])
   const redo = useCallback(() => {
     const pid = selectedRef.current
-    if (pid === null || !editable) return
+    if (pid === null || !editable || trialRef.current) return
     const e = stack(pid).redo()
     if (e) apply(e.after, `Redo: ${e.label}`, 'redo')
   }, [apply, editable])
@@ -371,6 +389,73 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
     const u = await editorApi<{ url: string }>('GET', `${api}/renders/${r.id}/url`)
     setFullRes({ url: u.url, width: r.width!, height: r.height! }); setMode('after'); setView(FIT)
   })
+
+  // ── Auto Edit actions ────────────────────────────────────────────────
+  const autoApi = (id: string) => `${api}/auto-edits/${id}`
+  const autoFail = (err: unknown) => setAutoError((err as ApiError).status === 0 ? 'Network error — try again.' : (err as Error).message)
+  const trialParams = (run: AutoEdit, s: number) => applyStrength(run.recipe!, neutral!, s / 100, run.asShot)
+  const showTrial = (p: RecipeParams, final: boolean) => {
+    paramsRef.current = p; setParams(p); setFullRes(null)
+    if (trialTimer.current) clearTimeout(trialTimer.current)
+    if (final) scheduler.final(p)
+    else { scheduler.draft(p); trialTimer.current = setTimeout(() => scheduler.final(p), 450) }
+  }
+  const endTrial = () => {
+    if (trialTimer.current) clearTimeout(trialTimer.current)
+    setTrial(false)
+    const c = committedRef.current
+    if (c) { paramsRef.current = c; setParams(c); scheduler.final(c) }
+  }
+  const startAuto = (force: boolean) => guarded(async () => {
+    setAutoError('')
+    try {
+      const r = await editorApi<{ autoEdit: AutoEdit }>('POST', `${api}/photos/${selectedRef.current}/auto-edits`, { mode: autoMode, force })
+      setAutoRun(r.autoEdit); setStrength(100)
+    } catch (err) { autoFail(err) }
+  })
+  const cancelAuto = () => autoRun && guarded(async () => {
+    try { setAutoRun((await editorApi<{ autoEdit: AutoEdit }>('POST', `${autoApi(autoRun.id)}/cancel`)).autoEdit) } catch (err) { autoFail(err) }
+  })
+  const previewAuto = () => { if (autoRun?.recipe && neutral) { setTrial(true); showTrial(trialParams(autoRun, strength), true) } }
+  const changeStrength = (s: number) => { setStrength(s); if (trialRef.current && autoRun?.recipe && neutral) showTrial(trialParams(autoRun, s), false) }
+  const applyAuto = (confirmReplace: boolean) => autoRun && guarded(async () => {
+    setAutoError('')
+    try {
+      const r = await editorApi<{ current: HistoryVersion; autoEdit: AutoEdit }>('POST', `${autoApi(autoRun.id)}/apply?render=true`,
+        { strength, baseVersion: baseVersionRef.current, confirmReplace })
+      setTrial(false)
+      adopt(r.current, r.current.label || 'Auto Edit')
+      setAutoRun(r.autoEdit)
+      flash(`${r.current.label} saved as v${r.current.version}. Review and approve it as usual — Auto Edit never approves photos.`)
+    } catch (err) {
+      const e = err as ApiError
+      if (e.body?.code === 'CONFIRM_REPLACE') setAutoError('This photo already has adjustments — tick “Replace my current adjustments” to continue.')
+      else autoFail(err)
+    }
+  })
+  const rejectAuto = () => autoRun && guarded(async () => {
+    try {
+      const r = await editorApi<{ autoEdit: AutoEdit }>('POST', `${autoApi(autoRun.id)}/reject`)
+      if (trialRef.current) endTrial()
+      setAutoRun(r.autoEdit)
+    } catch (err) { autoFail(err) }
+  })
+  const resetAi = () => {
+    if (!autoRun) return
+    if (autoRun.startingVersion > 0) restore(autoRun.startingVersion)
+    else if (neutral) onCommit(neutral, 'Reset AI adjustments')
+  }
+  const autoActive = !!autoRun && isActive(autoRun.status)
+  useEffect(() => {
+    if (!autoActive || !autoRun) return
+    const id = autoRun.id, pid = autoRun.photoId
+    const t = setInterval(() => {
+      editorApi<{ autoEdit: AutoEdit }>('GET', `${api}/auto-edits/${id}`)
+        .then(r => { if (selectedRef.current === pid) setAutoRun(r.autoEdit) })
+        .catch(() => { /* keep polling */ })
+    }, 2000)
+    return () => clearInterval(t)
+  }, [autoActive, autoRun?.id, autoRun?.photoId, api]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Poll while server-side work (edited-preview render, full render) is running.
   const active = !!ws && (['QUEUED', 'PROCESSING'].includes(ws.recipe.current?.renderStatus ?? '') || ws.renders.some(r => ['QUEUED', 'RENDERING', 'OUTPUT_VALIDATING'].includes(r.status)))
@@ -515,7 +600,7 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
         <div className="flex items-center gap-1 ml-auto">
           <button type="button" onClick={undo} disabled={!editable || !u?.canUndo} title={u?.peekUndo() ? `Undo: ${u.peekUndo()!.label} (⌘Z)` : 'Undo (⌘Z)'} className="px-2 py-1 rounded border border-[var(--pv-border)] disabled:opacity-30">↶ Undo</button>
           <button type="button" onClick={redo} disabled={!editable || !u?.canRedo} title={u?.peekRedo() ? `Redo: ${u.peekRedo()!.label} (⇧⌘Z)` : 'Redo (⇧⌘Z)'} className="px-2 py-1 rounded border border-[var(--pv-border)] disabled:opacity-30">↷ Redo</button>
-          <button type="button" onClick={() => neutral && onCommit(neutral, 'Reset all adjustments')} disabled={!editable || !changed} className="px-2 py-1 rounded border border-[var(--pv-border)] disabled:opacity-30">Reset all</button>
+          <button type="button" onClick={() => neutral && onCommit(neutral, 'Reset all adjustments')} disabled={!editable || !changed || trial} className="px-2 py-1 rounded border border-[var(--pv-border)] disabled:opacity-30">Reset all</button>
           <button type="button" onClick={() => setCopyOpen(true)} disabled={!editable || baseVersion === 0} title="Copy adjustments (⇧⌘C)" className="px-2 py-1 rounded border border-[var(--pv-border)] disabled:opacity-30">Copy</button>
           <button type="button" onClick={paste} disabled={!editable || !clipboard || busy} title={clipboard ? `Paste from ${clipboard.filename} (⇧⌘V)` : 'Nothing copied'} className="px-2 py-1 rounded border border-[var(--pv-border)] disabled:opacity-30">Paste</button>
           {ws && <ReviewBadge status={ws.review.status} />}
@@ -615,8 +700,19 @@ export default function Workspace({ projectId, initialPhotoId }: { projectId: nu
             ))}
           </div>
           <div className="flex-1 overflow-y-auto px-3 pb-6">
+            {panel === 'edit' && autoCfg?.enabled && ws && neutral && (
+              <Section title="Auto Edit">
+                <AutoEditPanel config={autoCfg} run={autoRun} mode={autoMode} onMode={setAutoMode} strength={strength} onStrength={changeStrength}
+                  trial={trial} busy={busy} canStart={editable && saveState === 'saved' && ws.photo.processingStatus === 'PREVIEW_READY'}
+                  needsConfirm={!!committedRef.current && !paramsEqual(committedRef.current, neutral)
+                    && !(ws.recipe.current?.source === 'auto' && autoRun?.appliedVersion === baseVersion)}
+                  canResetAi={!!autoRun && autoRun.outcome === 'APPLIED' && autoRun.appliedVersion === baseVersion && ws.recipe.current?.source === 'auto' && editable}
+                  error={autoError} onStart={startAuto} onCancel={cancelAuto} onPreview={previewAuto} onEndPreview={endTrial}
+                  onApply={applyAuto} onReject={rejectAuto} onResetAi={resetAi} />
+              </Section>
+            )}
             {panel === 'edit' && schema && neutral && params && (
-              <AdjustPanel schema={schema} params={params} neutral={neutral} disabled={!editable}
+              <AdjustPanel schema={schema} params={params} neutral={neutral} disabled={!editable || trial}
                 asShot={asShotT?.temperature ? { temperature: asShotT.temperature, tint: asShotT.tint } : null}
                 onChange={onChange} onCommit={onCommit} />
             )}

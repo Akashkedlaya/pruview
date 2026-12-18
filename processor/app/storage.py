@@ -19,6 +19,9 @@ PREVIEW_KEY = re.compile(r"^(\d+)/(\d+)/previews/[A-Za-z0-9._-]+\.jpg$")
 EDITED_KEY = re.compile(r"^(\d+)/(\d+)/edited-previews/(\d+)/v(\d+)\.jpg$")
 FULL_KEY = re.compile(r"^(\d+)/(\d+)/edited/(\d+)/v(\d+)/[0-9a-f-]{36}\.jpg$")
 ORIGINAL_KEY = re.compile(r"^(\d+)/(\d+)/originals/[A-Za-z0-9-]+\.[A-Za-z0-9]{2,5}$")
+# Phase 7 Auto Edit suggestion previews live under edited-previews/ (no new
+# IAM permissions): {studio}/{project}/edited-previews/{photo}/auto-{uuid}.jpg
+AUTO_KEY = re.compile(r"^(\d+)/(\d+)/edited-previews/(\d+)/auto-[0-9a-f-]{36}\.jpg$")
 
 
 def validate_keys(source_key: str, preview_key: str | None) -> None:
@@ -51,6 +54,19 @@ def validate_interactive_key(source_key: str) -> None:
     """Interactive previews read an original and write nothing to S3."""
     if not ORIGINAL_KEY.match(source_key or ""):
         raise errors.ProcessingError(errors.INVALID_REQUEST, "Interactive previews must read an originals/ object.")
+
+
+def validate_auto_keys(source_key: str, output_key: str) -> None:
+    """Auto Edit reads an original and writes one new suggestion preview of
+    the same studio/project under edited-previews/{photo}/auto-{id}.jpg."""
+    src = ORIGINAL_KEY.match(source_key or "")
+    if not src:
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Auto Edit must read an originals/ object.")
+    dst = AUTO_KEY.match(output_key or "")
+    if not dst:
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Auto Edit output must be edited-previews/{photoId}/auto-{id}.jpg.")
+    if src.group(1, 2) != dst.group(1, 2):
+        raise errors.ProcessingError(errors.INVALID_REQUEST, "Auto Edit output must belong to the same studio and project as its source.")
 
 
 def validate_full_keys(source_key: str, output_key: str) -> None:

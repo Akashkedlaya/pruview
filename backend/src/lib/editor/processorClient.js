@@ -49,6 +49,10 @@ const renderFull = p => call('/v1/jobs/photo-render', p, load().fullRenderTimeou
 // `signal` drops the connection, and the processor kills the render.
 const interactivePreview = (p, signal) => call('/v1/interactive/render', p, load().interactiveTimeoutSeconds, signal)
 
+// Phase 7: Auto Edit analysis (inline) and proposal (writes one suggestion preview).
+const autoAnalyse = p => call('/v1/auto/analyse', p, load().autoEditTimeoutSeconds)
+const autoPropose = p => call('/v1/auto/propose', p, load().autoEditTimeoutSeconds)
+
 async function readiness() {
   const cfg = load()
   try {
@@ -59,4 +63,4 @@ async function readiness() {
   }
 }
 
-module.exports = { processPhoto, validateReference, editPhoto, renderFull, interactivePreview, readiness, ProcessorError, sign }
+module.exports = { processPhoto, validateReference, editPhoto, renderFull, interactivePreview, autoAnalyse, autoPropose, readiness, ProcessorError, sign }
