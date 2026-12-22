@@ -16,25 +16,29 @@ export async function loadModels() {
 export async function detectFacesInImage(imageUrl: string): Promise<number[][]> {
   await loadModels()
 
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.crossOrigin = 'anonymous'
-    img.onload = async () => {
-      try {
-        const detections = await faceapi
-          .detectAllFaces(img, new faceapi.TinyFaceDetectorOptions())
-          .withFaceLandmarks()
-          .withFaceDescriptors()
+  // Fetch the bytes ourselves with the HTTP cache bypassed. The folder grid
+  // shows the same URL in a plain <img> (no CORS), and the browser would
+  // otherwise reuse that cached copy - which has no Access-Control-Allow-Origin
+  // header - and block it here.
+  const res = await fetch(imageUrl, { mode: 'cors', cache: 'no-store' })
+  if (!res.ok) throw new Error(`Could not load image (${res.status})`)
+  const objectUrl = URL.createObjectURL(await res.blob())
 
-        const embeddings = detections.map(d => Array.from(d.descriptor))
-        resolve(embeddings)
-      } catch (err) {
-        reject(err)
-      }
-    }
-    img.onerror = reject
-    img.src = imageUrl
-  })
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('Could not decode image'))
+      el.src = objectUrl
+    })
+    const detections = await faceapi
+      .detectAllFaces(img, new faceapi.TinyFaceDetectorOptions())
+      .withFaceLandmarks()
+      .withFaceDescriptors()
+    return detections.map(d => Array.from(d.descriptor))
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
 }
 
 export async function detectFaceFromVideo(
