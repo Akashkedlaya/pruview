@@ -375,6 +375,7 @@ model ProcessingJob {
   @@unique([kind, autoEditId])
   @@index([status, runAfter])
   @@index([projectId, status])
+  @@map("EditorProcessingJob")   // "ProcessingJob" is a legacy Gallery table on production
 }
 
 // Phase 4: non-destructive editing recipes. One PhotoRecipe per photo points

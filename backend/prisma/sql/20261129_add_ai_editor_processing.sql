@@ -19,7 +19,7 @@ ADD COLUMN     "processingError" TEXT,
 ADD COLUMN     "processingStatus" TEXT NOT NULL DEFAULT 'PENDING';
 
 -- CreateTable
-CREATE TABLE "ProcessingJob" (
+CREATE TABLE "EditorProcessingJob" (
     "id" TEXT NOT NULL,
     "projectId" INTEGER NOT NULL,
     "kind" TEXT NOT NULL,
@@ -39,20 +39,20 @@ CREATE TABLE "ProcessingJob" (
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
-    CONSTRAINT "ProcessingJob_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "EditorProcessingJob_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
-CREATE INDEX "ProcessingJob_status_runAfter_idx" ON "ProcessingJob"("status", "runAfter");
+CREATE INDEX "EditorProcessingJob_status_runAfter_idx" ON "EditorProcessingJob"("status", "runAfter");
 
 -- CreateIndex
-CREATE INDEX "ProcessingJob_projectId_status_idx" ON "ProcessingJob"("projectId", "status");
+CREATE INDEX "EditorProcessingJob_projectId_status_idx" ON "EditorProcessingJob"("projectId", "status");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ProcessingJob_kind_photoId_key" ON "ProcessingJob"("kind", "photoId");
+CREATE UNIQUE INDEX "EditorProcessingJob_kind_photoId_key" ON "EditorProcessingJob"("kind", "photoId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ProcessingJob_kind_referenceId_key" ON "ProcessingJob"("kind", "referenceId");
+CREATE UNIQUE INDEX "EditorProcessingJob_kind_referenceId_key" ON "EditorProcessingJob"("kind", "referenceId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ProjectPhoto_previewKey_key" ON "ProjectPhoto"("previewKey");
@@ -61,11 +61,11 @@ CREATE UNIQUE INDEX "ProjectPhoto_previewKey_key" ON "ProjectPhoto"("previewKey"
 CREATE INDEX "ProjectPhoto_projectId_processingStatus_idx" ON "ProjectPhoto"("projectId", "processingStatus");
 
 -- AddForeignKey
-ALTER TABLE "ProcessingJob" ADD CONSTRAINT "ProcessingJob_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "EditingProject"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EditorProcessingJob" ADD CONSTRAINT "EditorProcessingJob_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "EditingProject"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "ProcessingJob" ADD CONSTRAINT "ProcessingJob_photoId_fkey" FOREIGN KEY ("photoId") REFERENCES "ProjectPhoto"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EditorProcessingJob" ADD CONSTRAINT "EditorProcessingJob_photoId_fkey" FOREIGN KEY ("photoId") REFERENCES "ProjectPhoto"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "ProcessingJob" ADD CONSTRAINT "ProcessingJob_referenceId_fkey" FOREIGN KEY ("referenceId") REFERENCES "ReferenceImage"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EditorProcessingJob" ADD CONSTRAINT "EditorProcessingJob_referenceId_fkey" FOREIGN KEY ("referenceId") REFERENCES "ReferenceImage"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

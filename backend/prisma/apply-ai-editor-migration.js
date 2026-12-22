@@ -18,7 +18,7 @@ const MIGRATIONS = [
   },
   {
     file: '20261129_add_ai_editor_processing.sql', // Phase 3: preview processing + job queue
-    applied: async () => (await prisma.$queryRaw`SELECT to_regclass('public."ProcessingJob"') IS NOT NULL AS ok`)[0].ok,
+    applied: async () => (await prisma.$queryRaw`SELECT to_regclass('public."EditorProcessingJob"') IS NOT NULL AS ok`)[0].ok,
   },
   {
     file: '20261130_add_ai_editor_recipes.sql',     // Phase 4: editing recipes + versions

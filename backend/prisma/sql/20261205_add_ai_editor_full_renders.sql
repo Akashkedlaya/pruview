@@ -1,5 +1,5 @@
 -- AlterTable
-ALTER TABLE "ProcessingJob" ADD COLUMN     "renderId" TEXT;
+ALTER TABLE "EditorProcessingJob" ADD COLUMN     "renderId" TEXT;
 
 -- CreateTable
 CREATE TABLE "PhotoRender" (
@@ -46,10 +46,10 @@ CREATE INDEX "PhotoRender_projectId_status_idx" ON "PhotoRender"("projectId", "s
 CREATE UNIQUE INDEX "PhotoRender_recipeVersionId_format_jpegQuality_colourProfil_key" ON "PhotoRender"("recipeVersionId", "format", "jpegQuality", "colourProfile");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ProcessingJob_kind_renderId_key" ON "ProcessingJob"("kind", "renderId");
+CREATE UNIQUE INDEX "EditorProcessingJob_kind_renderId_key" ON "EditorProcessingJob"("kind", "renderId");
 
 -- AddForeignKey
-ALTER TABLE "ProcessingJob" ADD CONSTRAINT "ProcessingJob_renderId_fkey" FOREIGN KEY ("renderId") REFERENCES "PhotoRender"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EditorProcessingJob" ADD CONSTRAINT "EditorProcessingJob_renderId_fkey" FOREIGN KEY ("renderId") REFERENCES "PhotoRender"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "PhotoRender" ADD CONSTRAINT "PhotoRender_photoId_fkey" FOREIGN KEY ("photoId") REFERENCES "ProjectPhoto"("id") ON DELETE CASCADE ON UPDATE CASCADE;

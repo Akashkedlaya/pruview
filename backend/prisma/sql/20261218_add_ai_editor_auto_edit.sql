@@ -4,7 +4,7 @@
 -- (not expressible in Prisma) that allows at most one unfinished Auto Edit per photo.
 
 -- AlterTable
-ALTER TABLE "ProcessingJob" ADD COLUMN     "autoEditId" TEXT;
+ALTER TABLE "EditorProcessingJob" ADD COLUMN     "autoEditId" TEXT;
 
 -- CreateTable
 CREATE TABLE "PhotoAnalysis" (
@@ -141,10 +141,10 @@ CREATE INDEX "AiUsage_adminId_createdAt_idx" ON "AiUsage"("adminId", "createdAt"
 CREATE INDEX "AiUsage_projectId_createdAt_idx" ON "AiUsage"("projectId", "createdAt");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ProcessingJob_kind_autoEditId_key" ON "ProcessingJob"("kind", "autoEditId");
+CREATE UNIQUE INDEX "EditorProcessingJob_kind_autoEditId_key" ON "EditorProcessingJob"("kind", "autoEditId");
 
 -- AddForeignKey
-ALTER TABLE "ProcessingJob" ADD CONSTRAINT "ProcessingJob_autoEditId_fkey" FOREIGN KEY ("autoEditId") REFERENCES "PhotoAutoEdit"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EditorProcessingJob" ADD CONSTRAINT "EditorProcessingJob_autoEditId_fkey" FOREIGN KEY ("autoEditId") REFERENCES "PhotoAutoEdit"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "PhotoAnalysis" ADD CONSTRAINT "PhotoAnalysis_photoId_fkey" FOREIGN KEY ("photoId") REFERENCES "ProjectPhoto"("id") ON DELETE CASCADE ON UPDATE CASCADE;

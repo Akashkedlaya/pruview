@@ -32,25 +32,25 @@ async function enqueueProject(projectId) {
   const max = C.load().processingMaxAttempts
   return prisma.$transaction(async tx => {
     const photos = await tx.$executeRaw`
-      INSERT INTO "ProcessingJob" (id, "projectId", kind, "photoId", "maxAttempts", "updatedAt")
+      INSERT INTO "EditorProcessingJob" (id, "projectId", kind, "photoId", "maxAttempts", "updatedAt")
       SELECT gen_random_uuid(), p."projectId", 'PHOTO_PREVIEW', p.id, ${max}, now()
       FROM "ProjectPhoto" p
       WHERE p."projectId" = ${projectId} AND p.status = 'UPLOADED' AND p."processingStatus" = 'PENDING'
       ON CONFLICT (kind, "photoId") DO NOTHING`
     await tx.$executeRaw`
       UPDATE "ProjectPhoto" p SET "processingStatus" = 'QUEUED', "processingError" = NULL
-      FROM "ProcessingJob" j
+      FROM "EditorProcessingJob" j
       WHERE j."photoId" = p.id AND j.kind = 'PHOTO_PREVIEW' AND j.status = 'QUEUED'
         AND p."projectId" = ${projectId} AND p."processingStatus" = 'PENDING'`
     const refs = await tx.$executeRaw`
-      INSERT INTO "ProcessingJob" (id, "projectId", kind, "referenceId", "maxAttempts", "updatedAt")
+      INSERT INTO "EditorProcessingJob" (id, "projectId", kind, "referenceId", "maxAttempts", "updatedAt")
       SELECT gen_random_uuid(), r."projectId", 'REFERENCE_VALIDATE', r.id, ${max}, now()
       FROM "ReferenceImage" r
       WHERE r."projectId" = ${projectId} AND r.status = 'UPLOADED' AND r."validationStatus" = 'PENDING'
       ON CONFLICT (kind, "referenceId") DO NOTHING`
     await tx.$executeRaw`
       UPDATE "ReferenceImage" r SET "validationStatus" = 'QUEUED', "validationError" = NULL
-      FROM "ProcessingJob" j
+      FROM "EditorProcessingJob" j
       WHERE j."referenceId" = r.id AND j.kind = 'REFERENCE_VALIDATE' AND j.status = 'QUEUED'
         AND r."projectId" = ${projectId} AND r."validationStatus" = 'PENDING'`
     return { photos, references: refs }
@@ -61,13 +61,13 @@ async function enqueueProject(projectId) {
 async function retryFailedPhotos(projectId, photoId = null) {
   return prisma.$transaction(async tx => {
     const n = await tx.$executeRaw`
-      UPDATE "ProcessingJob" SET status = 'QUEUED', attempts = 0, "runAfter" = now(), "lastError" = NULL,
+      UPDATE "EditorProcessingJob" SET status = 'QUEUED', attempts = 0, "runAfter" = now(), "lastError" = NULL,
              "lastErrorCode" = NULL, "leaseExpiresAt" = NULL, "workerId" = NULL, "finishedAt" = NULL, "updatedAt" = now()
       WHERE "projectId" = ${projectId} AND kind = 'PHOTO_PREVIEW' AND status = 'FAILED'
         AND (${photoId}::int IS NULL OR "photoId" = ${photoId}::int)`
     await tx.$executeRaw`
       UPDATE "ProjectPhoto" p SET "processingStatus" = 'QUEUED', "processingError" = NULL
-      FROM "ProcessingJob" j
+      FROM "EditorProcessingJob" j
       WHERE j."photoId" = p.id AND j.kind = 'PHOTO_PREVIEW' AND j.status = 'QUEUED'
         AND p."projectId" = ${projectId} AND p."processingStatus" = 'PROCESSING_FAILED'`
     return n
@@ -86,14 +86,14 @@ async function claimNext(workerId = WORKER_ID, lane = 'any') {
   const autoLease = 2 * cfg.autoEditTimeoutSeconds + 2 * cfg.aiTimeoutSeconds * (cfg.aiMaxRetries + 1) + 90
   const fullOnly = lane === 'full', standardOnly = lane === 'standard', autoOnly = lane === 'auto'
   const rows = await prisma.$queryRaw`
-    UPDATE "ProcessingJob" j
+    UPDATE "EditorProcessingJob" j
     SET status = 'RUNNING', attempts = j.attempts + 1, "workerId" = ${workerId},
         "leaseExpiresAt" = now() + make_interval(secs => CASE WHEN j.kind = 'PHOTO_FULL_RENDER' THEN ${cfg.fullRenderTimeoutSeconds + 90}
                                                               WHEN j.kind = 'PHOTO_AUTO_EDIT' THEN ${autoLease}
                                                               ELSE ${leaseSeconds} END),
         "startedAt" = now(), "updatedAt" = now()
     WHERE j.id = (
-      SELECT id FROM "ProcessingJob"
+      SELECT id FROM "EditorProcessingJob"
       WHERE ((status = 'QUEUED' AND "runAfter" <= now())
          OR (status = 'RUNNING' AND "leaseExpiresAt" < now()))      -- interrupted (worker died)
         AND (NOT ${fullOnly} OR kind = 'PHOTO_FULL_RENDER')
@@ -209,7 +209,7 @@ async function enqueueRender(projectId, recipeVersionId) {
   const max = C.load().processingMaxAttempts
   return prisma.$transaction(async tx => {
     const n = await tx.$executeRaw`
-      INSERT INTO "ProcessingJob" (id, "projectId", kind, "recipeVersionId", "maxAttempts", "updatedAt")
+      INSERT INTO "EditorProcessingJob" (id, "projectId", kind, "recipeVersionId", "maxAttempts", "updatedAt")
       VALUES (gen_random_uuid(), ${projectId}, 'PHOTO_EDIT_RENDER', ${recipeVersionId}, ${max}, now())
       ON CONFLICT (kind, "recipeVersionId") DO NOTHING`
     if (n) await tx.photoRecipeVersion.update({ where: { id: recipeVersionId }, data: { renderStatus: 'QUEUED', renderError: null } })
@@ -220,7 +220,7 @@ async function enqueueRender(projectId, recipeVersionId) {
 async function retryRender(recipeVersionId) {
   return prisma.$transaction(async tx => {
     const n = await tx.$executeRaw`
-      UPDATE "ProcessingJob" SET status = 'QUEUED', attempts = 0, "runAfter" = now(), "lastError" = NULL, "lastErrorCode" = NULL,
+      UPDATE "EditorProcessingJob" SET status = 'QUEUED', attempts = 0, "runAfter" = now(), "lastError" = NULL, "lastErrorCode" = NULL,
              "leaseExpiresAt" = NULL, "workerId" = NULL, "finishedAt" = NULL, "updatedAt" = now()
       WHERE kind = 'PHOTO_EDIT_RENDER' AND "recipeVersionId" = ${recipeVersionId} AND status = 'FAILED'`
     if (n) await tx.photoRecipeVersion.update({ where: { id: recipeVersionId }, data: { renderStatus: 'QUEUED', renderError: null } })
@@ -299,7 +299,7 @@ const fullKeyFor = (adminId, projectId, photoId, version, renderId) => `${adminI
 async function enqueueFullRender(projectId, renderId) {
   const max = C.load().processingMaxAttempts
   return prisma.$executeRaw`
-    INSERT INTO "ProcessingJob" (id, "projectId", kind, "renderId", "maxAttempts", "updatedAt")
+    INSERT INTO "EditorProcessingJob" (id, "projectId", kind, "renderId", "maxAttempts", "updatedAt")
     VALUES (gen_random_uuid(), ${projectId}, 'PHOTO_FULL_RENDER', ${renderId}, ${max}, now())
     ON CONFLICT (kind, "renderId") DO NOTHING`
 }
@@ -309,7 +309,7 @@ async function retryFullRender(renderId) {
   const max = C.load().processingMaxAttempts
   return prisma.$transaction(async tx => {
     const n = await tx.$executeRaw`
-      UPDATE "ProcessingJob" SET status = 'QUEUED', attempts = 0, "maxAttempts" = ${max}, "runAfter" = now(), "lastError" = NULL, "lastErrorCode" = NULL,
+      UPDATE "EditorProcessingJob" SET status = 'QUEUED', attempts = 0, "maxAttempts" = ${max}, "runAfter" = now(), "lastError" = NULL, "lastErrorCode" = NULL,
              "leaseExpiresAt" = NULL, "workerId" = NULL, "finishedAt" = NULL, "updatedAt" = now()
       WHERE kind = 'PHOTO_FULL_RENDER' AND "renderId" = ${renderId} AND status = 'FAILED'`
     if (n) await tx.photoRender.update({ where: { id: renderId }, data: { status: 'QUEUED', error: null } })
@@ -399,7 +399,7 @@ const autoKeyFor = (adminId, projectId, photoId, id) => `${adminId}/${projectId}
 async function enqueueAutoEdit(projectId, autoEditId) {
   const max = C.load().autoEditMaxAttempts
   return prisma.$executeRaw`
-    INSERT INTO "ProcessingJob" (id, "projectId", kind, "autoEditId", "maxAttempts", "updatedAt")
+    INSERT INTO "EditorProcessingJob" (id, "projectId", kind, "autoEditId", "maxAttempts", "updatedAt")
     VALUES (gen_random_uuid(), ${projectId}, 'PHOTO_AUTO_EDIT', ${autoEditId}, ${max}, now())
     ON CONFLICT (kind, "autoEditId") DO NOTHING`
 }
@@ -725,7 +725,7 @@ async function processingSummary(projectId) {
   // estimate once at least 3 have finished over >= 10 seconds.
   const [t] = await prisma.$queryRaw`
     SELECT COUNT(*)::int AS n, EXTRACT(EPOCH FROM (now() - MIN("startedAt")))::float8 AS span
-    FROM "ProcessingJob"
+    FROM "EditorProcessingJob"
     WHERE "projectId" = ${projectId} AND kind = 'PHOTO_PREVIEW' AND status IN ('SUCCEEDED','FAILED')
       AND "finishedAt" > now() - interval '10 minutes'`
   const remaining = c.QUEUED + c.PROCESSING

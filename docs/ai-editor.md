@@ -260,7 +260,7 @@ same runner: `node prisma/apply-ai-editor-migration.js`.
   (unique), `previewWidth`, `previewHeight`, `previewSizeBytes`, `photoMetadata` (JSONB, no GPS).
 - **`ReferenceImage`:** `validationStatus`, `validationError`, `imageWidth`,
   `imageHeight`, `imageMetadata`, `validatedAt`.
-- **New `ProcessingJob` table:** UUID id, kind, photo/reference, status,
+- **New `ProcessingJob` model (database table `EditorProcessingJob`, because production already has an unrelated legacy `ProcessingJob` table left from the reverted server-side face recognition):** UUID id, kind, photo/reference, status,
   attempts, maxAttempts, runAfter, leaseExpiresAt, workerId, lastError,
   lastErrorCode, metrics (JSONB), and timestamps.
   - Unique on `(kind, photoId)` and `(kind, referenceId)`.

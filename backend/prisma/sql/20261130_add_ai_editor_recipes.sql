@@ -1,5 +1,5 @@
 -- AlterTable
-ALTER TABLE "ProcessingJob" ADD COLUMN     "recipeVersionId" INTEGER;
+ALTER TABLE "EditorProcessingJob" ADD COLUMN     "recipeVersionId" INTEGER;
 
 -- CreateTable
 CREATE TABLE "PhotoRecipe" (
@@ -54,10 +54,10 @@ CREATE INDEX "PhotoRecipeVersion_photoId_version_idx" ON "PhotoRecipeVersion"("p
 CREATE UNIQUE INDEX "PhotoRecipeVersion_recipeId_version_key" ON "PhotoRecipeVersion"("recipeId", "version");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ProcessingJob_kind_recipeVersionId_key" ON "ProcessingJob"("kind", "recipeVersionId");
+CREATE UNIQUE INDEX "EditorProcessingJob_kind_recipeVersionId_key" ON "EditorProcessingJob"("kind", "recipeVersionId");
 
 -- AddForeignKey
-ALTER TABLE "ProcessingJob" ADD CONSTRAINT "ProcessingJob_recipeVersionId_fkey" FOREIGN KEY ("recipeVersionId") REFERENCES "PhotoRecipeVersion"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EditorProcessingJob" ADD CONSTRAINT "EditorProcessingJob_recipeVersionId_fkey" FOREIGN KEY ("recipeVersionId") REFERENCES "PhotoRecipeVersion"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "PhotoRecipe" ADD CONSTRAINT "PhotoRecipe_photoId_fkey" FOREIGN KEY ("photoId") REFERENCES "ProjectPhoto"("id") ON DELETE CASCADE ON UPDATE CASCADE;
