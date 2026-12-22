@@ -177,6 +177,24 @@ does not touch the Gallery bucket. It sets up:
 - **Frontend unit tests:** `cd frontend && npm test`. Covers validation, formats,
   backoff, throughput and time remaining.
 
+## RAW decoder version
+
+The processor builds rawpy 0.28.0 against LibRaw development snapshot 202611
+(commit `4d9bd21`, reports itself as 0.23.0) instead of the stock wheel,
+because no LibRaw release can read Sony A7 V (ILCE-7M5) files saved in the
+camera's newer compression mode (exiftool shows `Compression: Next`). Its
+"Lossless Compressed RAW" files worked before too. Sigma X3F support is
+switched off in this build (it does not compile; Pruview does not accept .x3f).
+
+Checked on 2026-12-22 against the previous build (LibRaw 0.21.3), using the
+same baseline settings on every camera sample: Canon 5D III, EOS R, Leica
+M240, Nikon D750, Olympus E-M10, Panasonic G9 and Sony A7 III are
+pixel-identical; Canon 6D differs by at most 1 level; Canon R10 is a few pixels
+larger (less edge trimming); Fujifilm X-T3 renders slightly more neutral, with
+differences concentrated on high-contrast edges. Four real A7 V
+compressed files that failed before now decode in about 1 s each (half size).
+Switch back to the stock rawpy wheel once a LibRaw release includes the A7 V.
+
 ## Known limitations
 
 - **Uploads need the tab open.** They pause if the tab is closed or reloaded.

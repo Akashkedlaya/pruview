@@ -3,7 +3,7 @@
 Internal Python service that renders JPEG previews from photographers' RAW
 originals for the AI Photo Editor (Phase 3). No AI editing happens here.
 
-- **Stack:** FastAPI/Uvicorn, rawpy (LibRaw 0.21.3), NumPy, Pillow, boto3,
+- **Stack:** FastAPI/Uvicorn, rawpy 0.28 built against a pinned LibRaw development snapshot (reports 0.23.0; needed for Sony A7 V compressed RAW — see the Dockerfile), NumPy, Pillow, boto3,
   ExifTool.
 - **Internal only:** there is no published port. The Node.js backend calls it
   at `http://processor:8000`.
@@ -56,7 +56,8 @@ The tests use genuine RAW samples from raw.pixls.us (CC0). Download them once
 to a folder outside the repo; they are about 360 MB.
 
 ```bash
-# from the repo root
+# from the repo root (the test image is built on top of the production image)
+docker build -t pruview-processor:dev processor
 docker build -f processor/Dockerfile.test -t pruview-processor:test processor
 docker run --rm -v /path/to/rawfixtures:/fixtures:ro pruview-processor:test
 ```

@@ -1,9 +1,10 @@
-# Runtime dependencies (pinned). rawpy bundles LibRaw.
+# Runtime dependencies (pinned). rawpy is built in the Dockerfile against a
+# pinned LibRaw snapshot (Sony A7 V support); this pin must match its version.
 fastapi==0.115.6
 uvicorn==0.32.1
 pydantic==2.10.4
 boto3==1.35.90
-rawpy==0.24.0
+rawpy==0.28.0
 numpy==2.2.1
 pillow==11.0.0
 opencv-python-headless==4.10.0.84
