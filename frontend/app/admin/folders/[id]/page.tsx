@@ -41,6 +41,10 @@ export default function UploadPage() {
   const [newSubfolderName, setNewSubfolderName] = useState('')
   const [creatingSubfolder, setCreatingSubfolder] = useState(false)
   const [copiedSubId, setCopiedSubId]     = useState<number | null>(null)
+  const [reindex, setReindex] = useState<{
+    running: boolean; done: number; total: number
+    withFaces: number; faces: number; noFaces: number; failed: number; firstError: string
+  } | null>(null)
 
   const API = process.env.NEXT_PUBLIC_API_URL
 
@@ -48,18 +52,21 @@ export default function UploadPage() {
     return localStorage.getItem('pruview_token')
   }
   async function reindexFaces() {
-  if (!folder) return
-  setError('')
-  try {
-    const { loadModels, detectFacesInImage } = await import('@/app/lib/faceDetection')
-    await loadModels()
+    if (!folder || reindex?.running) return
+    setError('')
+    const images = folder.images
+    const result = { running: true, done: 0, total: images.length, withFaces: 0, faces: 0, noFaces: 0, failed: 0, firstError: '' }
+    setReindex({ ...result })
+    try {
+      const { loadModels, detectFacesInImage } = await import('@/app/lib/faceDetection')
+      await loadModels()
 
-    let indexed = 0
-    for (const img of folder.images) {
-      try {
-        const embeddings = await detectFacesInImage(img.thumbUrl)
-        if (embeddings.length > 0) {
-          await fetch(`${API}/api/images/${img.id}/index-faces`, {
+      for (const img of images) {
+        try {
+          const embeddings = await detectFacesInImage(img.thumbUrl)
+          // Saved even when no face is found, so faces from an earlier
+          // index of this photo are cleared.
+          const res = await fetch(`${API}/api/images/${img.id}/index-faces`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -67,18 +74,23 @@ export default function UploadPage() {
             },
             body: JSON.stringify({ embeddings, folderId: id })
           })
-          indexed++
-          console.log(`Indexed ${img.filename}: ${embeddings.length} face(s)`)
+          if (!res.ok) throw new Error(`Saving failed (HTTP ${res.status})`)
+          if (embeddings.length > 0) { result.withFaces++; result.faces += embeddings.length }
+          else result.noFaces++
+        } catch (err) {
+          result.failed++
+          if (!result.firstError) result.firstError = `${img.filename}: ${err instanceof Error ? err.message : String(err)}`
+          console.warn(`Face indexing failed for ${img.filename}:`, err)
         }
-      } catch (err) {
-        console.warn(`Skipped ${img.filename}:`, err)
+        result.done++
+        setReindex({ ...result })
       }
+    } catch (err) {
+      result.failed = result.total - result.done
+      result.firstError = `Could not load face detection: ${err instanceof Error ? err.message : String(err)}`
     }
-    alert(`Re-indexed ${indexed} photos with faces`)
-  } catch (err) {
-    setError('Re-indexing failed.')
+    setReindex({ ...result, running: false })
   }
-}  
   async function loadFolder() {
     try {
       const res = await fetch(`${API}/api/folders/${id}`, {
@@ -249,9 +261,10 @@ export default function UploadPage() {
           <div className="flex items-center gap-3">
             <button
               onClick={reindexFaces}
-              className="px-4 py-2 border border-[var(--pv-border)] text-[var(--pv-text-secondary)] text-xs font-semibold rounded-xl hover:border-[var(--pv-accent)] hover:text-[var(--pv-accent)] transition-all"
+              disabled={reindex?.running || !folder.images?.length}
+              className="px-4 py-2 border border-[var(--pv-border)] text-[var(--pv-text-secondary)] text-xs font-semibold rounded-xl hover:border-[var(--pv-accent)] hover:text-[var(--pv-accent)] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Re-index faces
+              {reindex?.running ? `Indexing ${Math.min(reindex.done + 1, reindex.total)} of ${reindex.total}…` : 'Re-index faces'}
             </button>
             <button onClick={copyLink}
               className="px-5 py-2.5 border border-[var(--pv-border)] text-[var(--pv-text-secondary)] text-sm font-semibold rounded-xl hover:border-[var(--pv-accent)] hover:text-[var(--pv-accent)] transition-all">
@@ -259,6 +272,37 @@ export default function UploadPage() {
             </button>
           </div>
         </div>
+
+        {/* Face re-index progress / result */}
+        {reindex && (
+          <div className="mb-6 rounded-xl border border-[var(--pv-border)] p-4 text-sm">
+            {reindex.running ? (
+              <>
+                <p className="text-[var(--pv-text)]">
+                  Finding faces… {reindex.done} of {reindex.total} photos done. Keep this page open.
+                </p>
+                <div className="mt-2 h-1.5 rounded-full bg-[var(--pv-border)] overflow-hidden">
+                  <div className="h-full bg-[var(--pv-accent)] transition-all"
+                    style={{ width: `${reindex.total ? (reindex.done / reindex.total) * 100 : 0}%` }} />
+                </div>
+              </>
+            ) : (
+              <>
+                <p className={reindex.failed ? 'text-red-600' : 'text-[var(--pv-text)]'}>
+                  Face index updated: {reindex.withFaces} photo{reindex.withFaces === 1 ? '' : 's'} with faces
+                  ({reindex.faces} face{reindex.faces === 1 ? '' : 's'}), {reindex.noFaces} with no faces found
+                  {reindex.failed ? `, ${reindex.failed} failed` : ''}.
+                </p>
+                {reindex.firstError && (
+                  <p className="text-red-600 text-xs mt-1">First error: {reindex.firstError}</p>
+                )}
+                {folder.children?.length ? (
+                  <p className="text-[var(--pv-muted)] text-xs mt-1">Photos in subfolders are indexed from each subfolder&apos;s own page.</p>
+                ) : null}
+              </>
+            )}
+          </div>
+        )}
 
         {/* Subfolders — one level of nesting only */}
         {!folder.parentId && (
