@@ -125,6 +125,7 @@ def decode_raw_u16(path: str, wb: WhiteBalance, half_size: bool, max_pixels: int
             pixels = int(sizes.raw_width) * int(sizes.raw_height)
             if pixels > max_pixels:
                 raise errors.ProcessingError(errors.IMAGE_TOO_LARGE, f"Image is {pixels / 1e6:.0f} MP; the limit is {max_pixels / 1e6:.0f} MP.")
+            decode.check_raw_complete(raw)
             matrix = whitebalance.camera_matrix(raw)
             shot = whitebalance.as_shot_multipliers(raw)
             info = {"flip": int(sizes.flip), "decoder": f"LibRaw {decode.LIBRAW_VERSION}", "wbMethod": "as_shot"}

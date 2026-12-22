@@ -1197,9 +1197,12 @@ retoucher): corrections are mild and mostly plausible. Observed weaknesses:
   warm rule was extended to JPEGs (now 5160 K).
 * Canon EOS R: the white wall moves toward lavender (tint +28 vs as-shot
   +20): grey-world over-trusts a slightly warm white wall.
-* The Panasonic G9 frame shows a corrupted magenta strip at the bottom in the
-  **baseline** too (Phase 3 RAW decode of this file, not Auto Edit) — to be
-  investigated separately.
+* The Panasonic G9 frame showed a corrupted magenta strip at the bottom in the
+  **baseline** too. Cause: the local test copy was a cut-short download
+  (111.9 MB of 131.4 MB). LibRaw decodes a truncated RW2 (and ARW) without an
+  error and repeats earlier rows where data is missing. The processor now
+  refuses such files with CORRUPTED_FILE ("The RAW file is incomplete…");
+  see `decode.check_raw_complete`. The complete file decodes cleanly.
 
 Passing tests does not mean professional editing quality; a photographer
 should review suggestions on real wedding sets before this is enabled.

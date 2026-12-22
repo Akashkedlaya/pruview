@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -159,3 +160,61 @@ def test_shutter_and_lens_normalisation():
                                "FNumber": 2.8, "ISO": 400, "ExposureTime": 0.004, "FocalLength": 85})
     assert norm["camera"] == "Canon EOS R" and "lens" not in norm
     assert norm["apertureText"] == "f/2.8" and norm["iso"] == 400 and norm["shutterText"] == "1/250s"
+
+
+class _FakeRaw:
+    def __init__(self, data):
+        self.raw_image_visible = data
+
+
+def _noisy(h=400, w=600, seed=1):
+    rng = np.random.default_rng(seed)
+    return rng.integers(100, 4000, size=(h, w), dtype=np.uint16)
+
+
+def test_complete_raw_buffer_passes():
+    decode.check_raw_complete(_FakeRaw(_noisy()))
+
+
+def test_uniform_rows_may_repeat():
+    """Fully clipped or black rows are identical in genuine captures too."""
+    data = _noisy()
+    data[100:200] = 4095
+    data[300:] = 0
+    decode.check_raw_complete(_FakeRaw(data))
+
+
+def test_repeating_tail_is_rejected_as_incomplete():
+    """What LibRaw yields for a cut-short Panasonic RW2: after the data runs
+    out, earlier rows are repeated (here with a 128-row period)."""
+    data = _noisy()
+    for y in range(340, 400):
+        data[y] = data[y - 128]
+    with pytest.raises(errors.ProcessingError) as e:
+        decode.check_raw_complete(_FakeRaw(data))
+    assert e.value.code == errors.CORRUPTED_FILE
+    assert "incomplete" in str(e.value) and "15%" in str(e.value)
+
+
+def test_no_buffer_is_skipped():
+    decode.check_raw_complete(_FakeRaw(None))
+
+
+@needs_fixtures
+@pytest.mark.parametrize("name", ["panasonic_g9.RW2", "sony_a7m3.ARW"])
+def test_cut_short_raw_without_libraw_error_is_rejected(name, tmp_path):
+    """These formats decode a truncated file without any LibRaw error and
+    show a striped band; both the preview and the editing decoder must refuse."""
+    if name not in RAW_FILES:
+        pytest.skip(f"{name} fixture not present")
+    from app.editing import source
+    from app.editing.recipe import WhiteBalance
+    data = open(fixture_path(name), "rb").read()
+    broken = tmp_path / ("cut." + name.rsplit(".", 1)[1])
+    broken.write_bytes(data[: len(data) * 85 // 100])
+    with pytest.raises(errors.ProcessingError) as e:
+        decode.decode_raw(str(broken), True, 200_000_000)
+    assert e.value.code == errors.CORRUPTED_FILE
+    with pytest.raises(errors.ProcessingError) as e:
+        source.decode_raw_u16(str(broken), WhiteBalance(), True, 200_000_000)
+    assert e.value.code == errors.CORRUPTED_FILE
