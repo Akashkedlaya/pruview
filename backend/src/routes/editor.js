@@ -162,11 +162,11 @@ async function photoSummaries(projectIds) {
 
 async function refreshStatus(projectId) {
   const [project, references, summaries] = await Promise.all([
-    prisma.editingProject.findUnique({ where: { id: projectId }, select: { status: true } }),
+    prisma.editingProject.findUnique({ where: { id: projectId }, select: { status: true, historicalCollectionId: true } }),
     prisma.referenceImage.findMany({ where: { projectId }, select: { category: true, status: true } }),
     photoSummaries([projectId]),
   ])
-  const status = deriveProjectStatus({ references, photoCounts: summaries.get(projectId) })
+  const status = deriveProjectStatus({ references, photoCounts: summaries.get(projectId), usesHistoricalCollection: !!project?.historicalCollectionId })
   if (project && project.status !== status) {
     await prisma.editingProject.update({ where: { id: projectId }, data: { status } })
   }
@@ -214,12 +214,15 @@ async function projectDetail(projectId) {
   const s = summaries.get(projectId)
   return {
     id: project.id, name: project.name, status: project.status, createdAt: project.createdAt, updatedAt: project.updatedAt,
+    historicalCollection: project.historicalCollectionId
+      ? await prisma.historicalCollection.findUnique({ where: { id: project.historicalCollectionId }, select: { id: true, name: true, status: true } })
+      : null,
     references: references.map(referenceJson),
     photos: photos.map(photoJson),
     summary: {
       photoCount: s.total, uploadedCount: s.UPLOADED, failedCount: s.FAILED,
       remainingCount: s.total - s.UPLOADED, totalBytes: s.totalBytes, uploadedBytes: s.uploadedBytes,
-      missingReferenceCategories: missingRequiredCategories(references),
+      missingReferenceCategories: missingRequiredCategories(references, !!project.historicalCollectionId),
     },
     processing: await jobs.processingSummary(projectId),
   }
@@ -259,6 +262,7 @@ router.get('/config', (req, res) => {
     fullRenderJpegQuality: c.fullRenderJpegQuality,
     workspaceEnabled: c.processingEnabled && c.editingEnabled && c.workspaceEnabled,
     autoEditEnabled: c.processingEnabled && c.editingEnabled && c.workspaceEnabled && c.autoEditEnabled,
+    historicalImportEnabled: c.processingEnabled && c.historicalImportEnabled,
   })
 })
 
@@ -294,7 +298,9 @@ router.get('/projects', h(async (req, res) => {
 // POST /api/editor/projects — { name, references: [{category, context, filename, sizeBytes}], photos: [{filename, sizeBytes, clientFileKey}] }
 router.post('/projects', h(async (req, res) => {
   const cfg = C.load()
-  const { name, references, photos } = req.body || {}
+  const { name, photos, historicalCollectionId } = req.body || {}
+  // With a historical collection, reference photos are optional (an empty or missing list is fine).
+  const references = req.body?.references ?? (historicalCollectionId != null ? [] : undefined)
 
   const projectName = typeof name === 'string' ? name.trim() : ''
   if (!projectName) throw new HttpError(400, 'Enter a project name.')
@@ -303,7 +309,18 @@ router.post('/projects', h(async (req, res) => {
   if (!Array.isArray(references)) throw new HttpError(400, 'references must be a list.')
   if (references.length > cfg.maxReferences) throw new HttpError(400, `Add at most ${cfg.maxReferences} reference images.`)
   const refs = references.map(r => validateReferenceInput(r, cfg))
-  const missing = C.REQUIRED_CATEGORIES.filter(c => !refs.some(r => r.category === c))
+  // Phase 8.1: a historical collection with imported photos replaces the
+  // three required reference photographs.
+  let collectionId = null
+  if (historicalCollectionId != null) {
+    if (!cfg.historicalImportEnabled) throw new HttpError(400, 'Historical collections are not switched on.')
+    const col = await prisma.historicalCollection.findFirst({ where: { id: id(historicalCollectionId), adminId: req.adminId } })
+    if (!col || ['DELETING', 'DELETE_FAILED'].includes(col.status)) throw new HttpError(400, 'That historical collection was not found.')
+    const imported = await prisma.historicalPhoto.count({ where: { collectionId: col.id, status: 'IMPORTED' } })
+    if (!imported) throw new HttpError(400, 'That historical collection has no imported photos yet.')
+    collectionId = col.id
+  }
+  const missing = collectionId ? [] : C.REQUIRED_CATEGORIES.filter(c => !refs.some(r => r.category === c))
   if (missing.length) throw new HttpError(400, 'Add a reference photograph for every required category.', { missingCategories: missing })
 
   const photoInputs = validatePhotoInputs(photos, cfg)
@@ -311,7 +328,7 @@ router.post('/projects', h(async (req, res) => {
   await checkQuotas({ adminId: req.adminId, newPhotos: photoInputs, cfg })
 
   const project = await prisma.$transaction(async tx => {
-    const p = await tx.editingProject.create({ data: { adminId: req.adminId, createdById: req.user.id, name: projectName } })
+    const p = await tx.editingProject.create({ data: { adminId: req.adminId, createdById: req.user.id, name: projectName, historicalCollectionId: collectionId } })
     await tx.referenceImage.createMany({
       data: refs.map((r, i) => ({
         projectId: p.id, category: r.category, context: r.context, originalFilename: r.filename,

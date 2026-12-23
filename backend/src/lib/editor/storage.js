@@ -158,7 +158,56 @@ async function deleteAutoPreview(key) {
   await s3().send(new DeleteObjectCommand({ Bucket: cfg().bucket, Key: key }))
 }
 
+// ── Phase 8.1: historical collections ──────────────────────────────────
+// {adminId}/historical/{collectionId}/originals/p{photoId}.{ext}
+// {adminId}/historical/{collectionId}/archives/{uuid}.zip
+const HISTORICAL_KEY = /^\d+\/historical\/\d+\/(originals\/p\d+\.[a-z0-9]{2,5}|archives\/[0-9a-f-]{36}\.zip)$/
+
+// Uploads a local file (an extracted photo) with a known length.
+async function putFile(key, filePath, size, contentType) {
+  if (!HISTORICAL_KEY.test(key)) throw new Error('Refusing to write outside historical/ keys.')
+  const fs = require('fs')
+  await s3().send(new PutObjectCommand({
+    Bucket: cfg().bucket, Key: key, Body: fs.createReadStream(filePath), ContentLength: size, ContentType: contentType,
+  }))
+}
+
+async function headSize(key) {
+  try {
+    const head = await s3().send(new HeadObjectCommand({ Bucket: cfg().bucket, Key: key }))
+    return head.ContentLength
+  } catch (err) {
+    if (err?.name === 'NotFound' || err?.$metadata?.httpStatusCode === 404) return null
+    throw err
+  }
+}
+
+async function uploadPart(key, uploadId, partNumber, body) {
+  const out = await s3().send(new UploadPartCommand({ Bucket: cfg().bucket, Key: key, UploadId: uploadId, PartNumber: partNumber, Body: body, ContentLength: body.length }))
+  return { partNumber, etag: out.ETag }
+}
+
+// Deletes historical-collection objects only (key pattern enforced here, so
+// this can never touch project originals, references or Gallery files).
+// Missing keys are fine. Returns the number of keys requested.
+async function deleteHistoricalKeys(keys) {
+  const { DeleteObjectsCommand } = require('@aws-sdk/client-s3')
+  for (const k of keys) if (!HISTORICAL_KEY.test(k)) throw new Error(`Refusing to delete a non-historical key: ${k}`)
+  for (let i = 0; i < keys.length; i += 1000) {
+    const batch = keys.slice(i, i + 1000)
+    const out = await s3().send(new DeleteObjectsCommand({ Bucket: cfg().bucket, Delete: { Objects: batch.map(Key => ({ Key })), Quiet: true } }))
+    const errs = (out.Errors || []).filter(e => e.Code !== 'NoSuchKey')
+    if (errs.length) {
+      const e = new Error(`Storage refused to delete ${errs.length} object(s): ${errs[0].Code}`)
+      e.code = errs[0].Code
+      throw e
+    }
+  }
+  return keys.length
+}
+
 module.exports = {
+  s3, bucket: () => cfg().bucket, HISTORICAL_KEY, putFile, headSize, uploadPart, deleteHistoricalKeys,
   deleteAutoPreview,
   verifyObjectSha256,
   deleteEditedPreview,

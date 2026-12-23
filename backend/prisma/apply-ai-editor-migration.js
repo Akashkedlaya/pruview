@@ -36,6 +36,10 @@ const MIGRATIONS = [
     file: '20261218_add_ai_editor_auto_edit.sql',     // Phase 7: automatic editing
     applied: async () => (await prisma.$queryRaw`SELECT to_regclass('public."PhotoAutoEdit"') IS NOT NULL AS ok`)[0].ok,
   },
+  {
+    file: '20261223_add_historical_import.sql',       // Phase 8.1: historical photo import
+    applied: async () => (await prisma.$queryRaw`SELECT to_regclass('public."HistoricalCollection"') IS NOT NULL AS ok`)[0].ok,
+  },
 ]
 
 function statements(file) {

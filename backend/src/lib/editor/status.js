@@ -8,9 +8,11 @@ const { REQUIRED_CATEGORIES } = require('./config')
 //   UPLOAD_FAILED any reference or photo FAILED
 //   UPLOADING     anything uploaded or in flight
 //   DRAFT         nothing started yet
-function deriveProjectStatus({ references, photoCounts }) {
+// usesHistoricalCollection: Phase 8.1 — a selected historical collection
+// stands in for the required reference categories.
+function deriveProjectStatus({ references, photoCounts, usesHistoricalCollection = false }) {
   const covered = new Set(references.filter(r => r.status === 'UPLOADED').map(r => r.category))
-  const requiredDone = REQUIRED_CATEGORIES.every(c => covered.has(c))
+  const requiredDone = usesHistoricalCollection || REQUIRED_CATEGORIES.every(c => covered.has(c))
   const total = photoCounts.total || 0
   const uploaded = photoCounts.UPLOADED || 0
 
@@ -22,7 +24,8 @@ function deriveProjectStatus({ references, photoCounts }) {
   return 'DRAFT'
 }
 
-function missingRequiredCategories(references) {
+function missingRequiredCategories(references, usesHistoricalCollection = false) {
+  if (usesHistoricalCollection) return []
   const covered = new Set(references.filter(r => r.status === 'UPLOADED').map(r => r.category))
   return REQUIRED_CATEGORIES.filter(c => !covered.has(c))
 }

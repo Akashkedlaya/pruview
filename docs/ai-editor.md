@@ -1258,3 +1258,205 @@ the provider console.
 **Rollback:** `EDITOR_AUTO_EDIT_ENABLED=false` (or `EDITOR_AI_PROVIDER=none`)
 and recreate the backend. All rows are additive; suggestion previews live
 under `edited-previews/` and expire by retention.
+
+# Phase 8.1 — Historical photo import (Lightfolio first)
+
+Photographers import galleries they have already delivered, so the editor
+can later learn their style from them (Phase 8.2) instead of three reference
+photos. Behind `EDITOR_HISTORICAL_IMPORT_ENABLED` (off by default; also needs
+`EDITOR_PROCESSING_ENABLED`). Nothing in this phase sends photos to an
+external AI provider, and nothing analyses them yet.
+
+## What Lightfolio actually supports (researched 2026-12-23)
+
+- **No public API** was found (no developer docs, no API keys, no OAuth).
+  Pruview therefore cannot list a gallery's folders or photos, read its PIN
+  or download settings, or download it by itself.
+- The documented whole-gallery download (help.lightfolio.com) is a client
+  flow: Download icon → download PIN if set → choose folders → enter email →
+  emailed link → page with **Start Download** → the browser saves a ZIP.
+  Resolution (Original / X-Large 3200 px / … / 600 px) is a gallery setting.
+- Lightfolio's terms page returned HTTP 403 to automated requests and was
+  not read. Scraping gallery pages or the download page is not done.
+
+So the supported Lightfolio methods are:
+
+| Method | Status |
+| --- | --- |
+| Gallery link check (one HTTPS GET of the public page: reachable, removed, expired, "is this Lightfolio") | Implemented. Tested against simulated pages only — **not yet against a real Lightfolio gallery** |
+| Guided download in the browser, then **ZIP upload** (resumable, any size up to the limit) | Implemented and tested end to end (local S3 API, browser upload) |
+| **Direct download link** pasted by the photographer (only if it serves the ZIP file itself) | Implemented; a link that opens a page is refused with guidance, not scraped. Not yet tried with a real Lightfolio email link |
+| Automatic folder listing / photo counts / PIN entry / automatic download | **Not supported** (no API; not bypassed) |
+
+Pruview never asks for or stores gallery PINs, download PINs or passwords;
+the API rejects requests that include them.
+
+## Flow
+
+1. **New collection** (`/admin/editor/historical/new`): name, platform
+   (Lightfolio or "ZIP archive (any source)"), gallery link + **Validate
+   Gallery** (Lightfolio), consent checkbox (versioned text stored with the
+   collection, user and time).
+2. **Add photos** on the collection page: follow the Lightfolio steps, then
+   **Upload ZIP archive** (browser → S3 multipart, 3 parts in parallel; after
+   a closed tab, choose the same file and only missing parts are sent) or
+   paste a direct download link.
+3. The server imports in the background (the page can be closed). Progress
+   shows files found, imported, waiting, failed, duplicates, unsupported,
+   excluded, low resolution and bytes stored; speed and time left appear only
+   after real throughput is measured (≥3 photos over ≥10 s).
+4. **Cancel / Resume / Retry failed / Exclude or include a folder / Delete
+   collection**; a completion report lists every file not imported with its
+   reason.
+5. **New Project**: "Use a historical collection" (any collection with
+   imported photos) instead of the three required references. Uploading
+   references stays available and unchanged.
+
+## Import pipeline (`backend/src/lib/editor/import/`)
+
+- `engine.js` — durable queue `HistoricalImportJob` (lease + heartbeat,
+  `FOR UPDATE SKIP LOCKED`, same pattern as the editor jobs). One job per
+  source; delete jobs run first. A crashed/restarted backend's job is taken
+  over when its lease expires.
+  1. *Download* (links only): `safeFetch` → streamed into S3 multipart.
+  2. *Scan*: the ZIP's central directory is read **from S3 with ranged GETs**
+     (no local copy of the archive). Every entry becomes a `HistoricalPhoto`
+     row — importable, `UNSUPPORTED` (video, RAW, nested archive, other
+     types, encrypted, unusual compression, symlink) or `FAILED` (unsafe path,
+     empty, too large, bomb-like ratio). macOS/Windows system files
+     (`__MACOSX`, `._*`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) are counted
+     as ignored. Count, collection-size and studio-size limits are checked
+     before anything is extracted.
+  3. *Transfer* each photo: inflate to a temp file (0600) while hashing
+     SHA-256 and enforcing the per-photo byte limit (also stops entries that
+     inflate past their declared size); content signature must match the
+     extension; a partial unique index on `(collectionId, sha256)` makes an
+     identical second copy a `DUPLICATE` (linked to the first); `PutObject`
+     to `{adminId}/historical/{collectionId}/originals/p{photoId}.{ext}`.
+  4. *Validate*: the processor's `reference-validate` decodes the stored
+     image (integrity, dimensions); GPS fields are dropped from stored
+     metadata; long edge < `EDITOR_IMPORT_MIN_LONG_EDGE` flags low resolution.
+     A permanently invalid image is removed from S3 and marked `FAILED`.
+  Transient errors retry with backoff (15 s → 10 min, `EDITOR_IMPORT_MAX_PHOTO_ATTEMPTS`);
+  rows that reached `VALIDATING`/`IMPORTED` are never transferred again.
+  The archive is deleted once a source finished with no failed or excluded
+  photos (kept otherwise, so retry/include works; "discard archive" frees it).
+- `zipArchive.js` — yauzl over an S3 range reader; names decoded as UTF-8
+  or CP437; paths with `..`, absolute paths, drive letters, backslashes or
+  control characters are rejected.
+- `safeFetch.js` — HTTPS only, default port, no credentials in URLs; every
+  DNS answer must be public (private, loopback, link-local/metadata,
+  CGNAT, multicast, reserved, IPv4-mapped and NAT64 forms blocked); the
+  connection is pinned to the checked address (DNS rebinding); redirects are
+  followed manually and every hop re-checked (max 5); timeouts.
+- `linkCrypto.js` — download links are stored AES-256-GCM encrypted
+  (`EDITOR_IMPORT_LINK_KEY`) and erased after the download (or on failure);
+  only scheme + host + path is ever displayed or logged.
+- `providers/` — provider registry. A future connector implements
+  `validateGallery()` and/or an item source (`scan()` / `open()`); the queue,
+  checksums, duplicates, storage, validation and progress are shared.
+
+## API (`/api/editor/historical`, studio-scoped; other studios get 404)
+
+`GET /config` (works with the flag off) · `POST /validate` ·
+`GET|POST /collections` · `GET|DELETE /collections/:id` ·
+`GET /collections/:id/photos?status=&folder=&cursor=` · `GET /collections/:id/report` ·
+`POST /collections/:id/cancel|resume|retry-failed|folders` ·
+`POST /collections/:id/archives` · `GET /collections/:id/archives/:sid/upload` ·
+`POST /collections/:id/archives/:sid/parts|complete|abort` ·
+`POST /collections/:id/links` · `POST /collections/:id/sources/:sid/discard-archive`.
+`POST /api/editor/projects` accepts `historicalCollectionId`.
+
+## Database (`prisma/sql/20261223_add_historical_import.sql`, additive)
+
+New tables `HistoricalCollection`, `HistoricalImportSource`,
+`HistoricalImportJob`, `HistoricalPhoto`, `HistoricalPhotoAnalysis`
+(Phase 8.2 placeholder: scene, objects, lighting, clothing/decor, palette,
+tonal JSON and a pgvector `embedding`; not written in 8.1) and a nullable
+`EditingProject.historicalCollectionId` (SET NULL on collection delete).
+Photos record source path/folder/filename, size, compressed size, SHA-256,
+dimensions, format, S3 key, status + reason, duplicate link, attempts, low
+resolution and `analysisStatus` (`PENDING` once imported, for 8.2).
+
+## Environment (backend)
+
+| Variable | Default | |
+| --- | --- | --- |
+| `EDITOR_HISTORICAL_IMPORT_ENABLED` | `false` | feature flag |
+| `EDITOR_IMPORT_LINK_KEY` | — | 64 hex chars (`openssl rand -hex 32`); without it link import is off |
+| `EDITOR_IMPORT_MAX_ARCHIVE_BYTES` | 60 GB | per ZIP |
+| `EDITOR_IMPORT_MAX_PHOTO_BYTES` | 200 MB | per photo |
+| `EDITOR_IMPORT_MAX_PHOTOS_PER_COLLECTION` | 5000 | |
+| `EDITOR_IMPORT_MAX_ENTRIES_PER_ARCHIVE` | 20000 | |
+| `EDITOR_IMPORT_MAX_COLLECTION_BYTES` / `_STUDIO_BYTES` | 120 GB / 500 GB | |
+| `EDITOR_IMPORT_MAX_COMPRESSION_RATIO` | 50 | entries > 1 MB above this are refused |
+| `EDITOR_IMPORT_MAX_COLLECTIONS_PER_STUDIO` / `_SOURCES_PER_COLLECTION` | 50 / 20 | |
+| `EDITOR_IMPORT_CONCURRENCY` / `_PHOTO_CONCURRENCY` | 1 / 2 | sources at once / photos per source |
+| `EDITOR_IMPORT_MIN_LONG_EDGE` | 2000 | low-resolution flag |
+| `EDITOR_IMPORT_PART_BYTES` | 64 MB | upload part size (grows for huge files) |
+| `EDITOR_IMPORT_MAX_PHOTO_ATTEMPTS`, `_LEASE_SECONDS`, `_POLL_MS`, `_VALIDATE_TIMEOUT_SECONDS`, `_LINK_TIMEOUT_SECONDS`, `_MAX_REDIRECTS`, `_TMP_DIR` | 4, 120, 3000, 120, 60, 5, OS temp | |
+| `EDITOR_IMPORT_ALLOW_PRIVATE_NETWORK` | `false` | tests only; ignored when `NODE_ENV=production` |
+
+## Tests
+
+- `backend/tests/historical.unit.test.js` (14): address blocking incl.
+  mapped/NAT64, URL rules, redirect re-checks and limit, connection pinning,
+  ZIP path safety, CP437/UTF-8 names, entry classification incl. bomb ratio
+  and symlinks, inflate-past-declared-size, link encryption + tamper,
+  Lightfolio host rules.
+- `backend/tests/historical.api.test.js` (13, real S3 API + PostgreSQL +
+  processor; gallery pages and download servers are **local stand-ins, not
+  Lightfolio**): flag, consent, PIN rejection, gallery checks, unsafe URLs,
+  full ZIP import (folders, filenames, duplicate, corrupt, content mismatch,
+  empty, video, RAW, nested ZIP, bomb, path traversal, system files),
+  resumable upload, worker crash + takeover without re-transfer, retry,
+  transient processor errors, cancel/resume, folder exclude/include,
+  download links (page / expired / not ZIP / token never stored in plain
+  text / expiry mid-way), cross-studio isolation, project without
+  references, deletion removes every object and row.
+- `backend/tests/historical.scale.test.js` (opt-in `EDITOR_TEST_HISTORICAL_SCALE=1`).
+- `processor/tests/test_storage_keys.py` (historical keys accepted only for
+  validation jobs). Frontend: `frontend/tests/historical.test.mjs`.
+
+## Measured performance (local laptop, LocalStack, local processor — not production)
+
+| Run | Result |
+| --- | --- |
+| 1,000 small JPEGs in 10 folders (20 duplicates) | 980 imported + 20 duplicates in 270 s (≈217 photos/min); backend peak RSS 232 MB |
+| Same with photo concurrency 4 | 262 s — the processor's integrity check (~85 ms/photo, one at a time) is the limit |
+| 40 × 24 MP JPEG (11.2 MB each, 449 MB ZIP) | 24.3 s (≈99 photos/min, 18.5 MB/s); backend peak RSS 135 MB |
+| Browser upload of a 449 MB ZIP to local S3 | 10.8 s |
+
+Production (t3.medium, real S3 over the network, processor shared with
+previews) will be slower; expect throughput to be bound by the processor.
+
+## Known limitations
+
+- Not yet validated against a real, authorised Lightfolio gallery or a real
+  Lightfolio email download link. Do not describe link import as supported
+  for Lightfolio until that is done.
+- Folder selection happens in Lightfolio when downloading; in Pruview,
+  folders can be excluded after the archive is read.
+- ZIP only (no RAR/7z/TAR); nested archives are listed, not extracted.
+- RAW files in an archive are not imported (historical collections hold
+  finished JPEG/PNG/TIFF/WebP photos).
+- Deleting a collection and removing archives needs the IAM update below;
+  without it deletion stops with a clear "permission missing" message and
+  nothing is lost.
+
+## Deploy and rollback (after approval)
+
+1. IAM (once): `BUCKET=<editor bucket> ./infra/ai-editor-historical-iam.sh`
+   (adds `s3:DeleteObject` on `*/historical/*` for the editor user only).
+2. Migration: `docker exec pruview-backend node prisma/apply-ai-editor-migration.js`
+   (adds the new tables and one nullable column).
+3. Rebuild the processor (historical keys) and the backend (adds `yauzl`).
+4. Optional link import: `EDITOR_IMPORT_LINK_KEY=$(openssl rand -hex 32)` in
+   `backend/.env` (never commit it).
+5. `EDITOR_HISTORICAL_IMPORT_ENABLED=true`, recreate the backend.
+6. Validate with one real, authorised Lightfolio gallery before announcing.
+
+**Rollback:** `EDITOR_HISTORICAL_IMPORT_ENABLED=false` and recreate the
+backend — the screens and endpoints disappear, imports stop (their jobs
+resume if re-enabled), existing projects keep working. Tables are additive;
+stored objects live only under `*/historical/*`.

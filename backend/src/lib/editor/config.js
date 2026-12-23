@@ -94,12 +94,45 @@ function load() {
     aiPriceInputPerMTok: Number(process.env.EDITOR_AI_PRICE_INPUT_PER_MTOK || 4),
     aiPriceOutputPerMTok: Number(process.env.EDITOR_AI_PRICE_OUTPUT_PER_MTOK || 20),
     aiFallbackDeterministic: process.env.EDITOR_AI_FALLBACK_DETERMINISTIC !== 'false',
+
+    // Phase 8.1 — historical photo import (feature-flagged, off by default).
+    historicalImportEnabled: process.env.EDITOR_HISTORICAL_IMPORT_ENABLED === 'true',
+    importMaxCollectionsPerStudio: int('EDITOR_IMPORT_MAX_COLLECTIONS_PER_STUDIO', 50),
+    importMaxSourcesPerCollection: int('EDITOR_IMPORT_MAX_SOURCES_PER_COLLECTION', 20),
+    importMaxArchiveBytes:   int('EDITOR_IMPORT_MAX_ARCHIVE_BYTES', 60 * GB, { min: MB }),
+    importMaxPhotoBytes:     int('EDITOR_IMPORT_MAX_PHOTO_BYTES', 200 * MB, { min: MB, max: INT_MAX }),
+    importMaxPhotosPerCollection: int('EDITOR_IMPORT_MAX_PHOTOS_PER_COLLECTION', 5000),
+    importMaxEntriesPerArchive:   int('EDITOR_IMPORT_MAX_ENTRIES_PER_ARCHIVE', 20000),
+    importMaxCollectionBytes: int('EDITOR_IMPORT_MAX_COLLECTION_BYTES', 120 * GB, { min: MB }),
+    importMaxStudioBytes:     int('EDITOR_IMPORT_MAX_STUDIO_BYTES', 500 * GB, { min: MB }),
+    // Edited JPEGs barely compress; a far higher ratio is a decompression-bomb signal.
+    importMaxCompressionRatio: int('EDITOR_IMPORT_MAX_COMPRESSION_RATIO', 50, { min: 2, max: 1000 }),
+    importPartSizeBytes:     int('EDITOR_IMPORT_PART_BYTES', 64 * MB, { min: MIN_PART, max: 512 * MB }),
+    importConcurrency:       int('EDITOR_IMPORT_CONCURRENCY', 1, { min: 1, max: 4 }),          // sources at once
+    importPhotoConcurrency:  int('EDITOR_IMPORT_PHOTO_CONCURRENCY', 2, { min: 1, max: 8 }),    // photos per source
+    importMaxPhotoAttempts:  int('EDITOR_IMPORT_MAX_PHOTO_ATTEMPTS', 4, { min: 1, max: 10 }),
+    importPollMs:            int('EDITOR_IMPORT_POLL_MS', 3000, { min: 250, max: 60000 }),
+    importLeaseSeconds:      int('EDITOR_IMPORT_LEASE_SECONDS', 120, { min: 30, max: 3600 }),
+    importValidateTimeoutSeconds: int('EDITOR_IMPORT_VALIDATE_TIMEOUT_SECONDS', 120, { min: 10, max: 900 }),
+    // A long edge below this marks the photo as low resolution (likely a web-size download).
+    importMinLongEdge:       int('EDITOR_IMPORT_MIN_LONG_EDGE', 2000, { min: 100, max: 20000 }),
+    importTmpDir:            process.env.EDITOR_IMPORT_TMP_DIR || require('os').tmpdir(),
+    // Download links: AES-256-GCM key (64 hex chars). Without it, link imports are off.
+    importLinkKeyHex:        process.env.EDITOR_IMPORT_LINK_KEY || '',
+    importLinkTimeoutSeconds: int('EDITOR_IMPORT_LINK_TIMEOUT_SECONDS', 60, { min: 5, max: 600 }),   // per network read
+    importMaxRedirects:      int('EDITOR_IMPORT_MAX_REDIRECTS', 5, { min: 0, max: 10 }),
+    // TEST ONLY: lets integration tests download from a local HTTP server.
+    // Never set in production — it disables the private-network (SSRF) guard.
+    importAllowPrivateNetwork: process.env.EDITOR_IMPORT_ALLOW_PRIVATE_NETWORK === 'true' && process.env.NODE_ENV !== 'production',
   }
 }
 
 const PHOTO_EXTENSIONS     = ['cr2', 'cr3', 'nef', 'arw', 'raf', 'dng', 'orf', 'rw2', 'jpg', 'jpeg', 'png']
 const RAW_EXTENSIONS       = ['cr2', 'cr3', 'nef', 'arw', 'raf', 'dng', 'orf', 'rw2']
 const REFERENCE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff']
+// Historical collections hold finished (edited) work: delivery formats only.
+const IMPORT_EXTENSIONS    = ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff']
+const VIDEO_EXTENSIONS     = ['mp4', 'mov', 'm4v', 'avi', 'mkv', 'mts', 'm2ts', '3gp', 'wmv', 'webm', 'mpg', 'mpeg']
 
 const REQUIRED_CATEGORIES = ['LOW_LIGHT', 'DAYLIGHT', 'INDOOR_OUTDOOR']
 const ALL_CATEGORIES      = ['LOW_LIGHT', 'DAYLIGHT', 'INDOOR_OUTDOOR', 'INDOOR', 'OUTDOOR', 'MIXED']
@@ -110,7 +143,7 @@ const MAX_FILENAME_LENGTH = 255
 
 module.exports = {
   load, MB, GB,
-  PHOTO_EXTENSIONS, RAW_EXTENSIONS, REFERENCE_EXTENSIONS,
+  PHOTO_EXTENSIONS, RAW_EXTENSIONS, REFERENCE_EXTENSIONS, IMPORT_EXTENSIONS, VIDEO_EXTENSIONS,
   REQUIRED_CATEGORIES, ALL_CATEGORIES,
   MAX_NAME_LENGTH, MAX_CONTEXT_LENGTH, MAX_FILENAME_LENGTH,
 }

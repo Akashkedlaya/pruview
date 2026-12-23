@@ -15,6 +15,9 @@ from . import errors
 from .config import Settings
 
 SOURCE_KEY = re.compile(r"^(\d+)/(\d+)/(originals|references)/[A-Za-z0-9-]+\.[A-Za-z0-9]{2,5}$")
+# Phase 8.1 historical collection photos (validated only; nothing is written):
+# {studio}/historical/{collection}/originals/p{photoId}.{ext}
+HISTORICAL_KEY = re.compile(r"^(\d+)/historical/(\d+)/originals/p\d+\.[A-Za-z0-9]{2,5}$")
 PREVIEW_KEY = re.compile(r"^(\d+)/(\d+)/previews/[A-Za-z0-9._-]+\.jpg$")
 EDITED_KEY = re.compile(r"^(\d+)/(\d+)/edited-previews/(\d+)/v(\d+)\.jpg$")
 FULL_KEY = re.compile(r"^(\d+)/(\d+)/edited/(\d+)/v(\d+)/[0-9a-f-]{36}\.jpg$")
@@ -26,6 +29,8 @@ AUTO_KEY = re.compile(r"^(\d+)/(\d+)/edited-previews/(\d+)/auto-[0-9a-f-]{36}\.j
 
 def validate_keys(source_key: str, preview_key: str | None) -> None:
     src = SOURCE_KEY.match(source_key or "")
+    if not src and preview_key is None and HISTORICAL_KEY.match(source_key or ""):
+        return  # reference-style validation of a historical photo: read-only
     if not src:
         raise errors.ProcessingError(errors.INVALID_REQUEST, "Source key is not an originals/ or references/ object.")
     if preview_key is None:

@@ -20,7 +20,11 @@ if (process.env.EDITOR_PROCESSING_ENABLED === 'true') {
   const { JobRunner } = require('./lib/editor/jobs')
   const runner = new JobRunner()
   runner.start()
-  const shutdown = () => runner.stop().finally(() => process.exit(0))
+  // Phase 8.1 historical import (needs processing too: it validates images).
+  const importEngine = require('./lib/editor/import/engine')
+  const importRunner = importEngine.enabled() ? new importEngine.ImportRunner() : null
+  importRunner?.start()
+  const shutdown = () => Promise.all([runner.stop(), importRunner?.stop()]).finally(() => process.exit(0))
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
 }

@@ -102,6 +102,8 @@ export type ProjectInput = {
   name: string
   references: ReferenceSlotInput[]
   photoCount: number
+  // Phase 8.1: an imported historical collection replaces the three required references.
+  usesHistoricalCollection?: boolean
 }
 
 export type ValidationErrors = {
@@ -123,7 +125,7 @@ export function validateProject(input: ProjectInput): ValidationErrors {
   // Every required category must be covered by at least one slot that has
   // an image (an extra slot of the same category also counts).
   const covered = new Set(input.references.filter(r => r.hasImage).map(r => r.category))
-  const missing = REQUIRED_CATEGORIES.filter(c => !covered.has(c))
+  const missing = input.usesHistoricalCollection ? [] : REQUIRED_CATEGORIES.filter(c => !covered.has(c))
   if (missing.length > 0) {
     errors.missingCategories = missing
     errors.references = `Add a reference photograph for: ${missing.map(c => LIGHTING_LABELS[c]).join(', ')}.`
@@ -259,6 +261,7 @@ export type ProjectDetail = {
   name: string
   status: ProjectStatus
   createdAt: string
+  historicalCollection?: { id: number; name: string; status: string } | null
   references: ServerReference[]
   photos: ServerPhoto[]
   summary: {
@@ -287,6 +290,7 @@ export type EditorConfig = {
   fullRenderJpegQuality?: number
   workspaceEnabled?: boolean
   autoEditEnabled?: boolean
+  historicalImportEnabled?: boolean
 }
 
 // Phase 5 — full-resolution renders

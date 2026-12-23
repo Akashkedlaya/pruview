@@ -382,7 +382,13 @@ function ReferencesSection({ project, refTask, manager, config, reload }: {
   return (
     <section className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl p-5 sm:p-6">
       <h2 className="text-base font-semibold text-[var(--pv-text)] mb-1">Reference images</h2>
-      {missing.length > 0
+      {project.historicalCollection
+        ? <p className="text-sm text-[var(--pv-muted)] mb-4">
+            Style source: historical collection{' '}
+            <Link href={`/admin/editor/historical/${project.historicalCollection.id}`} className="font-semibold text-[var(--pv-accent)] hover:underline">{project.historicalCollection.name}</Link>.
+            Reference photos are optional.
+          </p>
+        : missing.length > 0
         ? <p className="text-sm text-amber-700 mb-4">Still needed: {missing.map(c => LIGHTING_LABELS[c]).join(', ')}.</p>
         : <p className="text-sm text-[var(--pv-muted)] mb-4">All required reference categories are uploaded.</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

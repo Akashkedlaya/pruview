@@ -8,17 +8,18 @@ datasource db {
 }
 
 model Admin {
-  id            Int                  @id @default(autoincrement())
-  email         String               @unique
-  passwordHash  String
-  createdAt     DateTime             @default(now())
-  folders       Folder[]
-  photographers Photographer[]
-  events        Event[]
-  enquiries     Enquiry[]
-  users         User[]
-  notifications Notification[]
-  editingProjects EditingProject[]
+  id                    Int                    @id @default(autoincrement())
+  email                 String                 @unique
+  passwordHash          String
+  createdAt             DateTime               @default(now())
+  folders               Folder[]
+  photographers         Photographer[]
+  events                Event[]
+  enquiries             Enquiry[]
+  users                 User[]
+  notifications         Notification[]
+  editingProjects       EditingProject[]
+  historicalCollections HistoricalCollection[]
 }
 
 // Shared per-tenant notification inbox — every User under an Admin
@@ -29,7 +30,7 @@ model Notification {
   id               Int       @id @default(autoincrement())
   adminId          Int
   admin            Admin     @relation(fields: [adminId], references: [id])
-  type             String    // ENQUIRY_FOLLOW_UP | EVENT_TOMORROW | EVENT_CONVERTED
+  type             String // ENQUIRY_FOLLOW_UP | EVENT_TOMORROW | EVENT_CONVERTED
   title            String
   message          String
   relatedEnquiryId Int?
@@ -70,17 +71,18 @@ model RolePermission {
 }
 
 model User {
-  id           Int      @id @default(autoincrement())
-  email        String   @unique
-  passwordHash String
-  name         String?
-  status       String   @default("ACTIVE") // ACTIVE | DISABLED
-  roleId       Int
-  role         Role     @relation(fields: [roleId], references: [id])
-  adminId      Int
-  admin        Admin    @relation(fields: [adminId], references: [id])
-  createdAt    DateTime @default(now())
-  editingProjects EditingProject[]
+  id                    Int                    @id @default(autoincrement())
+  email                 String                 @unique
+  passwordHash          String
+  name                  String?
+  status                String                 @default("ACTIVE") // ACTIVE | DISABLED
+  roleId                Int
+  role                  Role                   @relation(fields: [roleId], references: [id])
+  adminId               Int
+  admin                 Admin                  @relation(fields: [adminId], references: [id])
+  createdAt             DateTime               @default(now())
+  editingProjects       EditingProject[]
+  historicalCollections HistoricalCollection[]
 }
 
 model Folder {
@@ -175,7 +177,7 @@ model Booking {
 }
 
 model Enquiry {
-  id               Int       @id @default(autoincrement())
+  id               Int      @id @default(autoincrement())
   coupleName       String
   phone            String
   startDate        String?
@@ -186,13 +188,13 @@ model Enquiry {
   packageDetails   String?
   estimatedCost    Float?
   leadSource       String?
-  followUpDays     Int       @default(3)
+  followUpDays     Int      @default(3)
   description      String?
-  status           String    @default("NEW_REQUEST")
+  status           String   @default("NEW_REQUEST")
   convertedEventId Int?
   adminId          Int
-  admin            Admin     @relation(fields: [adminId], references: [id])
-  createdAt        DateTime  @default(now())
+  admin            Admin    @relation(fields: [adminId], references: [id])
+  createdAt        DateTime @default(now())
 }
 
 model PostProductionTask {
@@ -233,55 +235,61 @@ model Payment {
   invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
 }
+
 // ── AI Photo Editor ────────────────────────────────────────────────
 // Files live in a dedicated private bucket (EDITOR_S3_BUCKET), never the
 // public Gallery bucket. Keys: {adminId}/{projectId}/{references|originals}/{uuid}.{ext}
 // Originals are stored byte-for-byte as uploaded and never modified.
 
 model EditingProject {
-  id          Int              @id @default(autoincrement())
-  adminId     Int
-  admin       Admin            @relation(fields: [adminId], references: [id])
-  createdById Int?
-  createdBy   User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  name        String
+  id                     Int                   @id @default(autoincrement())
+  adminId                Int
+  admin                  Admin                 @relation(fields: [adminId], references: [id])
+  createdById            Int?
+  createdBy              User?                 @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  name                   String
+  // Phase 8.1: a historical collection can stand in for the required
+  // reference photographs (style source for later matching).
+  historicalCollectionId Int?
+  historicalCollection   HistoricalCollection? @relation(fields: [historicalCollectionId], references: [id], onDelete: SetNull)
   // DRAFT | UPLOADING | UPLOAD_FAILED | UPLOADED — derived server-side from
   // the reference/photo rows; UPLOADED only when every required reference
   // and every registered photo is uploaded and verified in S3.
-  status      String           @default("DRAFT")
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
-  references  ReferenceImage[]
-  photos      ProjectPhoto[]
-  jobs        ProcessingJob[]
-  recipes     PhotoRecipe[]
-  renders     PhotoRender[]
-  reviews     PhotoReview[]
-  analyses    PhotoAnalysis[]
-  assessments AiAssessment[]
-  autoEdits   PhotoAutoEdit[]
-  aiUsage     AiUsage[]
+  status                 String                @default("DRAFT")
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+  references             ReferenceImage[]
+  photos                 ProjectPhoto[]
+  jobs                   ProcessingJob[]
+  recipes                PhotoRecipe[]
+  renders                PhotoRender[]
+  reviews                PhotoReview[]
+  analyses               PhotoAnalysis[]
+  assessments            AiAssessment[]
+  autoEdits              PhotoAutoEdit[]
+  aiUsage                AiUsage[]
 
   @@index([adminId, createdAt])
+  @@index([historicalCollectionId])
 }
 
 model ReferenceImage {
-  id               Int            @id @default(autoincrement())
+  id               Int             @id @default(autoincrement())
   projectId        Int
-  project          EditingProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project          EditingProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   category         String // LOW_LIGHT | DAYLIGHT | INDOOR_OUTDOOR | INDOOR | OUTDOOR | MIXED
-  context          String         @default("")
+  context          String          @default("")
   originalFilename String
-  s3Key            String         @unique
+  s3Key            String          @unique
   sizeBytes        Int
-  status           String         @default("PENDING") // PENDING | UPLOADED | FAILED
+  status           String          @default("PENDING") // PENDING | UPLOADED | FAILED
   detectedFormat   String?
   error            String?
-  sortOrder        Int            @default(0)
+  sortOrder        Int             @default(0)
   uploadedAt       DateTime?
-  createdAt        DateTime       @default(now())
+  createdAt        DateTime        @default(now())
   // Phase 3 preparation (separate from upload status):
-  validationStatus String         @default("PENDING") // PENDING | QUEUED | PROCESSING | VALID | INVALID
+  validationStatus String          @default("PENDING") // PENDING | QUEUED | PROCESSING | VALID | INVALID
   validationError  String?
   imageWidth       Int?
   imageHeight      Int?
@@ -293,35 +301,35 @@ model ReferenceImage {
 }
 
 model ProjectPhoto {
-  id                Int            @id @default(autoincrement())
-  projectId         Int
-  project           EditingProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  originalFilename  String
+  id                   Int             @id @default(autoincrement())
+  projectId            Int
+  project              EditingProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  originalFilename     String
   // Browser-side identity (name:size:lastModified) so re-selecting the same
   // file after a refresh resumes it instead of uploading it twice.
-  clientFileKey     String
-  s3Key             String         @unique
-  sizeBytes         Int
-  extension         String
-  status            String         @default("PENDING") // PENDING | UPLOADING | UPLOADED | FAILED
-  multipartUploadId String?
-  partSizeBytes     Int?
-  detectedFormat    String?
-  error             String?
-  uploadedAt        DateTime?
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  clientFileKey        String
+  s3Key                String          @unique
+  sizeBytes            Int
+  extension            String
+  status               String          @default("PENDING") // PENDING | UPLOADING | UPLOADED | FAILED
+  multipartUploadId    String?
+  partSizeBytes        Int?
+  detectedFormat       String?
+  error                String?
+  uploadedAt           DateTime?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
   // Phase 3 preview processing (separate from upload `status`):
-  processingStatus     String    @default("PENDING") // PENDING | QUEUED | PROCESSING | PREVIEW_READY | PROCESSING_FAILED
+  processingStatus     String          @default("PENDING") // PENDING | QUEUED | PROCESSING | PREVIEW_READY | PROCESSING_FAILED
   processingError      String?
-  processingAttempts   Int       @default(0)
+  processingAttempts   Int             @default(0)
   processingDurationMs Int?
   processedAt          DateTime?
-  previewKey           String?   @unique  // {adminId}/{projectId}/previews/{photoId}-{job}-{attempt}.jpg
+  previewKey           String?         @unique // {adminId}/{projectId}/previews/{photoId}-{job}-{attempt}.jpg
   previewWidth         Int?
   previewHeight        Int?
   previewSizeBytes     Int?
-  photoMetadata        Json?     // camera, lens, ISO, aperture, shutter, focal length, capture time, dimensions, orientation (no GPS)
+  photoMetadata        Json? // camera, lens, ISO, aperture, shutter, focal length, capture time, dimensions, orientation (no GPS)
   jobs                 ProcessingJob[]
   recipe               PhotoRecipe?
   renders              PhotoRender[]
@@ -340,33 +348,33 @@ model ProjectPhoto {
 // Workers claim rows with FOR UPDATE SKIP LOCKED and hold a time-limited
 // lease; a crashed worker's job is reclaimed when its lease expires.
 model ProcessingJob {
-  id             String          @id @default(uuid())
-  projectId      Int
-  project        EditingProject  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  kind           String          // PHOTO_PREVIEW | REFERENCE_VALIDATE
-  photoId        Int?
-  photo          ProjectPhoto?   @relation(fields: [photoId], references: [id], onDelete: Cascade)
-  referenceId    Int?
-  reference      ReferenceImage? @relation(fields: [referenceId], references: [id], onDelete: Cascade)
+  id              String              @id @default(uuid())
+  projectId       Int
+  project         EditingProject      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind            String // PHOTO_PREVIEW | REFERENCE_VALIDATE
+  photoId         Int?
+  photo           ProjectPhoto?       @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  referenceId     Int?
+  reference       ReferenceImage?     @relation(fields: [referenceId], references: [id], onDelete: Cascade)
   recipeVersionId Int?
   recipeVersion   PhotoRecipeVersion? @relation(fields: [recipeVersionId], references: [id], onDelete: Cascade)
   renderId        String?
   render          PhotoRender?        @relation(fields: [renderId], references: [id], onDelete: Cascade)
   autoEditId      String?
   autoEdit        PhotoAutoEdit?      @relation(fields: [autoEditId], references: [id], onDelete: Cascade)
-  status         String          @default("QUEUED") // QUEUED | RUNNING | SUCCEEDED | FAILED
-  attempts       Int             @default(0)
-  maxAttempts    Int             @default(3)
-  runAfter       DateTime        @default(now())
-  leaseExpiresAt DateTime?
-  workerId       String?
-  lastError      String?
-  lastErrorCode  String?
-  metrics        Json?           // download/decode/encode/upload ms, peak memory, CPU
-  startedAt      DateTime?
-  finishedAt     DateTime?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
+  status          String              @default("QUEUED") // QUEUED | RUNNING | SUCCEEDED | FAILED
+  attempts        Int                 @default(0)
+  maxAttempts     Int                 @default(3)
+  runAfter        DateTime            @default(now())
+  leaseExpiresAt  DateTime?
+  workerId        String?
+  lastError       String?
+  lastErrorCode   String?
+  metrics         Json? // download/decode/encode/upload ms, peak memory, CPU
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
   @@unique([kind, photoId])
   @@unique([kind, referenceId])
@@ -375,7 +383,7 @@ model ProcessingJob {
   @@unique([kind, autoEditId])
   @@index([status, runAfter])
   @@index([projectId, status])
-  @@map("EditorProcessingJob")   // "ProcessingJob" is a legacy Gallery table on production
+  @@map("EditorProcessingJob") // "ProcessingJob" is a legacy Gallery table on production
 }
 
 // Phase 4: non-destructive editing recipes. One PhotoRecipe per photo points
@@ -384,19 +392,19 @@ model ProcessingJob {
 // {adminId}/{projectId}/edited-previews/{photoId}/v{version}.jpg, so an older
 // render can never replace a newer recipe's preview.
 model PhotoRecipe {
-  id             Int                  @id @default(autoincrement())
-  photoId        Int                  @unique
-  photo          ProjectPhoto         @relation(fields: [photoId], references: [id], onDelete: Cascade)
-  projectId      Int
-  project        EditingProject       @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  currentVersion Int                  @default(0)
-  createdAt      DateTime             @default(now())
-  updatedAt      DateTime             @updatedAt
-  versions       PhotoRecipeVersion[]
+  id              Int                  @id @default(autoincrement())
+  photoId         Int                  @unique
+  photo           ProjectPhoto         @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  projectId       Int
+  project         EditingProject       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  currentVersion  Int                  @default(0)
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  versions        PhotoRecipeVersion[]
   // Phase 6 review (current state; history in PhotoReview). APPROVED is
   // only valid while reviewedVersion == currentVersion — saving a new
   // version resets an approval to NOT_REVIEWED.
-  reviewStatus    String              @default("NOT_REVIEWED") // NOT_REVIEWED | NEEDS_CHANGES | APPROVED
+  reviewStatus    String               @default("NOT_REVIEWED") // NOT_REVIEWED | NEEDS_CHANGES | APPROVED
   reviewedVersion Int?
   reviewNote      String?
   reviewedAt      DateTime?
@@ -413,9 +421,9 @@ model PhotoRecipeVersion {
   photoId          Int
   projectId        Int
   version          Int
-  recipeVersion    Int             // schema version of `params`
-  engineVersion    String          // engine the recipe targets, e.g. pruview-edit-1.0.0
-  params           Json            // validated, normalised adjustment parameters
+  recipeVersion    Int // schema version of `params`
+  engineVersion    String // engine the recipe targets, e.g. pruview-edit-1.0.0
+  params           Json // validated, normalised adjustment parameters
   createdById      Int?
   createdAt        DateTime        @default(now())
   renderStatus     String          @default("NOT_RENDERED") // NOT_RENDERED | QUEUED | PROCESSING | READY | FAILED | SUPERSEDED | EXPIRED
@@ -428,9 +436,9 @@ model PhotoRecipeVersion {
   renderedAt       DateTime?
   renderMetrics    Json?
   // Phase 6: what this version was, for the history panel
-  label            String?         // e.g. "Exposure +0.70", "Undo: Contrast +20", "Restored v3"
-  source           String?         // workspace | undo | redo | restore | paste | reset | approve | api
-  restoredFrom     Int?            // version number this one restored
+  label            String? // e.g. "Exposure +0.70", "Undo: Contrast +20", "Restored v3"
+  source           String? // workspace | undo | redo | restore | paste | reset | approve | api
+  restoredFrom     Int? // version number this one restored
   jobs             ProcessingJob[]
   fullRenders      PhotoRender[]
   reviews          PhotoReview[]
@@ -446,18 +454,18 @@ model PhotoRecipeVersion {
 // "Current" = RENDERED and made from the photo's current recipe version;
 // renders of older versions are kept (no automatic deletion).
 model PhotoRender {
-  id              String             @id                  // render ID (UUID)
+  id              String             @id // render ID (UUID)
   photoId         Int
   photo           ProjectPhoto       @relation(fields: [photoId], references: [id], onDelete: Cascade)
   projectId       Int
   project         EditingProject     @relation(fields: [projectId], references: [id], onDelete: Cascade)
   recipeVersionId Int
   recipeVersion   PhotoRecipeVersion @relation(fields: [recipeVersionId], references: [id], onDelete: Cascade)
-  version         Int                // recipe version number
+  version         Int // recipe version number
   engineVersion   String
-  recipeSnapshot  Json               // immutable copy of the recipe rendered
+  recipeSnapshot  Json // immutable copy of the recipe rendered
   sourceKey       String
-  sourceSha256    String?            // SHA-256 of the original actually rendered
+  sourceSha256    String? // SHA-256 of the original actually rendered
   format          String             @default("JPEG")
   jpegQuality     Int                @default(95)
   colourProfile   String             @default("sRGB IEC61966-2.1")
@@ -493,7 +501,7 @@ model PhotoReview {
   recipeVersionId Int?
   recipeVersion   PhotoRecipeVersion? @relation(fields: [recipeVersionId], references: [id], onDelete: SetNull)
   version         Int
-  status          String              // NOT_REVIEWED | NEEDS_CHANGES | APPROVED
+  status          String // NOT_REVIEWED | NEEDS_CHANGES | APPROVED
   note            String?
   createdById     Int?
   createdAt       DateTime            @default(now())
@@ -633,4 +641,170 @@ model AiUsage {
 
   @@index([adminId, createdAt])
   @@index([projectId, createdAt])
+}
+
+// ── Phase 8.1: historical photo import ─────────────────────────────
+// A studio's previously edited work, imported from an authorised source
+// (Lightfolio download, ZIP archive) into private storage, as a reusable
+// style library. Keys: {adminId}/historical/{collectionId}/{originals|archives}/{uuid}.{ext}
+// Provider-specific access lives in src/lib/editor/import/providers; the
+// engine (validation, checksums, storage, processing) is provider-independent.
+
+model HistoricalCollection {
+  id             Int       @id @default(autoincrement())
+  adminId        Int
+  admin          Admin     @relation(fields: [adminId], references: [id])
+  createdById    Int?
+  createdBy      User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  name           String
+  provider       String // LIGHTFOLIO | ARCHIVE
+  sourceUrl      String? // sanitised: scheme + host + path only (no query, fragment or credentials)
+  sourceHost     String?
+  // DRAFT | AWAITING_UPLOAD | IMPORTING | COMPLETED | COMPLETED_WITH_ERRORS | FAILED | CANCELLED | DELETING | DELETE_FAILED
+  status         String    @default("DRAFT")
+  consentAt      DateTime
+  consentById    Int?
+  consentVersion String
+  consentText    String
+  provenance     Json? // gallery validation snapshot (no secrets)
+  error          String?
+  cancelledAt    DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  sources  HistoricalImportSource[]
+  photos   HistoricalPhoto[]
+  jobs     HistoricalImportJob[]
+  projects EditingProject[]
+
+  @@index([adminId, createdAt])
+}
+
+model HistoricalImportSource {
+  id                 Int                  @id @default(autoincrement())
+  collectionId       Int
+  collection         HistoricalCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  kind               String // ARCHIVE_UPLOAD | DOWNLOAD_LINK
+  label              String // archive filename, or the link's sanitised host/path
+  // DOWNLOAD_LINK only: AES-256-GCM ciphertext of the full link (it may carry a
+  // download token). Cleared as soon as the download finishes or fails.
+  linkCiphertext     String?
+  archiveKey         String?              @unique
+  archiveSizeBytes   BigInt?
+  multipartUploadId  String?
+  partSizeBytes      Int?
+  transferredBytes   BigInt               @default(0)
+  // PENDING | UPLOADING | QUEUED | DOWNLOADING | SCANNING | IMPORTING | COMPLETED | COMPLETED_WITH_ERRORS | FAILED | CANCELLED
+  status             String               @default("PENDING")
+  errorCode          String?
+  error              String?
+  entriesTotal       Int?
+  systemFilesIgnored Int                  @default(0)
+  uploadedAt         DateTime?
+  startedAt          DateTime?
+  scannedAt          DateTime?
+  finishedAt         DateTime?
+  archiveDeletedAt   DateTime?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  photos HistoricalPhoto[]
+  jobs   HistoricalImportJob[]
+
+  @@index([collectionId])
+}
+
+// Durable import queue (same pattern as EditorProcessingJob): workers claim
+// with FOR UPDATE SKIP LOCKED and hold a lease; work survives restarts.
+model HistoricalImportJob {
+  id             String                  @id @default(uuid())
+  kind           String // IMPORT_SOURCE | DELETE_COLLECTION
+  collectionId   Int
+  collection     HistoricalCollection    @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  sourceId       Int?
+  source         HistoricalImportSource? @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  status         String                  @default("QUEUED") // QUEUED | RUNNING | SUCCEEDED | FAILED | CANCELLED
+  attempts       Int                     @default(0)
+  maxAttempts    Int                     @default(5)
+  runAt          DateTime                @default(now())
+  leaseOwner     String?
+  leaseExpiresAt DateTime?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  lastError      String?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  @@unique([kind, sourceId])
+  @@index([status, runAt])
+  @@index([collectionId])
+}
+
+model HistoricalPhoto {
+  id               Int                    @id @default(autoincrement())
+  collectionId     Int
+  collection       HistoricalCollection   @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  adminId          Int // denormalised for studio isolation checks
+  sourceId         Int
+  source           HistoricalImportSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  sourcePath       String // path inside the archive / provider path (sanitised)
+  sourceFolder     String                 @default("")
+  sourceImageId    String // provider identifier (archive entry index for ZIPs)
+  originalFilename String
+  extension        String
+  sizeBytes        BigInt?
+  compressedBytes  BigInt?
+  width            Int?
+  height           Int?
+  format           String?
+  sha256           String?
+  s3Key            String?                @unique
+  // PENDING | TRANSFERRING | STORING | VALIDATING | IMPORTED | DUPLICATE | UNSUPPORTED | FAILED | EXCLUDED
+  status           String                 @default("PENDING")
+  reasonCode       String?
+  reason           String?
+  duplicateOfId    Int?
+  duplicateOf      HistoricalPhoto?       @relation("HistoricalDuplicate", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates       HistoricalPhoto[]      @relation("HistoricalDuplicate")
+  attempts         Int                    @default(0)
+  nextAttemptAt    DateTime?
+  lowResolution    Boolean                @default(false)
+  imageMetadata    Json?
+  importedAt       DateTime?
+  // Phase 8.2 eligibility: NOT_ELIGIBLE until IMPORTED, then PENDING.
+  analysisStatus   String                 @default("NOT_ELIGIBLE")
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  analysis HistoricalPhotoAnalysis?
+
+  @@unique([sourceId, sourcePath])
+  @@index([collectionId, status])
+  @@index([collectionId, sourceFolder])
+  @@index([adminId])
+}
+
+// Phase 8.2 placeholder (created empty in 8.1): per-photo analysis results
+// for reference matching. Nothing writes here yet.
+model HistoricalPhotoAnalysis {
+  id              Int                    @id @default(autoincrement())
+  photoId         Int                    @unique
+  photo           HistoricalPhoto        @relation(fields: [photoId], references: [id], onDelete: Cascade)
+  adminId         Int
+  analysisVersion String
+  status          String                 @default("PENDING") // PENDING | SUCCEEDED | FAILED
+  scene           Json?
+  objects         Json?
+  lighting        Json?
+  clothingDecor   Json?
+  palette         Json?
+  tonal           Json?
+  embedding       Unsupported("vector")?
+  embeddingModel  String?
+  error           String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  @@index([adminId])
 }

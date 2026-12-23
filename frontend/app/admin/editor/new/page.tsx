@@ -9,6 +9,7 @@ import PhotoImport, { type ImportFile } from '../components/PhotoImport'
 import PhaseNotice from '../components/PhaseNotice'
 import { editorApi, ApiError } from '../lib/api'
 import { getProjectUploads } from '../lib/uploadManager'
+import { usableAsReference, type Collection } from '../lib/historical'
 import {
   LIGHTING_LABELS, MAX_PROJECT_NAME, REQUIRED_CATEGORIES, formatBytes, hasErrors, isPreviewable, validateProject,
   type EditorConfig, type LightingCategory, type ProjectDetail,
@@ -28,9 +29,17 @@ export default function NewEditorProject() {
   const [creating, setCreating] = useState(false)
   const [serverError, setServerError] = useState('')
   const [config, setConfig] = useState<EditorConfig | null>(null)
+  // Phase 8.1: a historical collection can replace the three required reference photos.
+  const [collections, setCollections] = useState<Collection[]>([])
+  const [collectionId, setCollectionId] = useState<number | null>(null)
 
   useEffect(() => {
-    editorApi<EditorConfig>('GET', '/config').then(setConfig).catch(() => {})
+    editorApi<EditorConfig>('GET', '/config').then(c => {
+      setConfig(c)
+      if (c.historicalImportEnabled) {
+        editorApi<Collection[]>('GET', '/historical/collections').then(cs => setCollections(cs.filter(usableAsReference))).catch(() => {})
+      }
+    }).catch(() => {})
   }, [])
 
   const errorsRef = useRef<HTMLDivElement>(null)
@@ -45,7 +54,8 @@ export default function NewEditorProject() {
     name,
     references: slots.map(s => ({ category: s.category, required: s.required, hasImage: !!s.file })),
     photoCount: photos.length,
-  }), [name, slots, photos.length])
+    usesHistoricalCollection: collectionId !== null,
+  }), [name, slots, photos.length, collectionId])
 
   // Errors only show after the first submit attempt, then update live.
   const show = submitted ? errors : {}
@@ -89,6 +99,7 @@ export default function NewEditorProject() {
         name: name.trim(),
         references: filled.map(s => ({ category: s.category, context: s.context, filename: s.file!.name, sizeBytes: s.file!.size })),
         photos: photos.map(p => ({ filename: p.file.name, sizeBytes: p.file.size, clientFileKey: p.id })),
+        ...(collectionId !== null ? { historicalCollectionId: collectionId } : {}),
       })
       // Hand the files to the upload engine, then show live progress on the
       // project page. References go first so the style set completes early.
@@ -153,17 +164,43 @@ export default function NewEditorProject() {
 
       {/* C — Reference images */}
       <Section title="2. Add reference images">
+        {collections.length > 0 && (
+          <div className="mb-5 flex flex-col gap-2">
+            <label className="flex gap-3 text-sm cursor-pointer">
+              <input type="radio" name="style-source" checked={collectionId === null} onChange={() => setCollectionId(null)} className="mt-1" />
+              <span className="text-[var(--pv-text)]">Upload reference photos</span>
+            </label>
+            <label className="flex gap-3 text-sm cursor-pointer">
+              <input type="radio" name="style-source" checked={collectionId !== null} onChange={() => setCollectionId(collections[0].id)} className="mt-1" />
+              <span className="text-[var(--pv-text)]">Use a historical collection</span>
+            </label>
+            {collectionId !== null && (
+              <div className="ml-7">
+                <label htmlFor="hist-col" className="sr-only">Historical collection</label>
+                <select id="hist-col" value={collectionId} onChange={e => setCollectionId(Number(e.target.value))}
+                  className="px-3 py-2 border border-[var(--pv-border)] rounded-xl text-sm text-[var(--pv-text)] bg-[var(--pv-card)]">
+                  {collections.map(c => <option key={c.id} value={c.id}>{c.name} — {c.progress.imported.toLocaleString('en-IN')} photos</option>)}
+                </select>
+                <p className="text-xs text-[var(--pv-muted)] mt-2">
+                  The three reference photos are not required when you use a collection. You can still add references below for specific situations.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
         <p className="text-sm text-[var(--pv-muted)] mb-4">
-          Upload at least three professionally edited photographs that show your editing style: one each for
+          {collectionId !== null
+            ? 'Optional: add edited photographs for specific situations.'
+            : <>Upload at least three professionally edited photographs that show your editing style: one each for
           dark or low light, daylight, and indoor or outdoor scenes. Add more for specific situations, such as
-          separate indoor and outdoor references.
+          separate indoor and outdoor references.</>}
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {slots.map(slot => (
             <ReferenceCard
               key={slot.id}
-              slot={slot}
-              missing={!!show.missingCategories?.includes(slot.category) && slot.required && !slot.file}
+              slot={collectionId !== null ? { ...slot, required: false } : slot}
+              missing={collectionId === null && !!show.missingCategories?.includes(slot.category) && slot.required && !slot.file}
               onFile={file => setSlotFile(slot.id, file)}
               onRemoveImage={() => setSlotFile(slot.id, null)}
               onRemoveSlot={slot.required ? undefined : () => removeSlot(slot.id)}

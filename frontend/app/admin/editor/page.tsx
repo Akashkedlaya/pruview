@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { editorApi } from './lib/api'
-import { PROJECT_STATUS_LABELS, PROJECT_STATUS_STYLES, formatBytes, type EditorProject } from './lib/editor'
+import { PROJECT_STATUS_LABELS, PROJECT_STATUS_STYLES, formatBytes, type EditorConfig, type EditorProject } from './lib/editor'
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -12,11 +12,13 @@ function formatDate(iso: string) {
 export default function EditorHome() {
   const [projects, setProjects] = useState<EditorProject[] | null>(null)
   const [error, setError] = useState('')
+  const [historical, setHistorical] = useState(false)
 
   useEffect(() => {
     editorApi<EditorProject[]>('GET', '/projects')
       .then(setProjects)
       .catch(err => { setError(err.message); setProjects([]) })
+    editorApi<EditorConfig>('GET', '/config').then(c => setHistorical(!!c.historicalImportEnabled)).catch(() => {})
   }, [])
 
   return (
@@ -26,12 +28,20 @@ export default function EditorHome() {
           <h1 className="text-3xl font-semibold text-[var(--pv-text)]">AI Photo Editor</h1>
           <p className="text-[var(--pv-muted)] text-sm mt-1">Create and manage your photo editing projects.</p>
         </div>
+        <div className="flex flex-shrink-0 items-center gap-3">
+        {historical && (
+          <Link href="/admin/editor/historical"
+            className="px-5 py-2.5 border border-[var(--pv-border)] text-[var(--pv-text-secondary)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-tint-hover)] transition-all">
+            Historical collections
+          </Link>
+        )}
         <Link
           href="/admin/editor/new"
           className="flex-shrink-0 px-5 py-2.5 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl hover:bg-[var(--pv-accent-hover)] transition-all"
         >
           + New Project
         </Link>
+        </div>
       </div>
 
       {error && <div role="alert" className="mb-4 px-4 py-3 rounded-xl border border-red-200 bg-red-50 text-sm text-red-700">{error}</div>}

@@ -14,8 +14,10 @@
 #     (e.g. a browser tab closed mid-upload)
 #   • an IAM user with a least-privilege policy for this bucket only:
 #     put/get objects and manage multipart uploads; delete ONLY superseded
-#     edited previews (*/*/edited-previews/*, Phase 4 retention). No list,
-#     no delete of originals/references/previews, no other bucket.
+#     edited previews (*/*/edited-previews/*, Phase 4 retention) and
+#     historical-import objects (*/historical/*, Phase 8.1: deleting a
+#     collection, removing an imported archive). No list, no delete of
+#     project originals/references/previews, no other bucket.
 #
 # It does not touch the Gallery bucket or any existing object.
 #
@@ -83,10 +85,12 @@ aws iam put-user-policy --user-name "$IAM_USER" --policy-name ai-editor-bucket-a
   "Action":["s3:PutObject","s3:GetObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],
   "Resource":"arn:aws:s3:::$BUCKET/*"},
  {"Sid":"DeleteSupersededEditedPreviewsOnly","Effect":"Allow","Action":["s3:DeleteObject"],
-  "Resource":"arn:aws:s3:::$BUCKET/*/*/edited-previews/*"}]}
+  "Resource":"arn:aws:s3:::$BUCKET/*/*/edited-previews/*"},
+ {"Sid":"DeleteHistoricalImportObjects","Effect":"Allow","Action":["s3:DeleteObject"],
+  "Resource":"arn:aws:s3:::$BUCKET/*/historical/*"}]}
 EOF
 )"
-echo "• IAM policy: PutObject, GetObject, AbortMultipartUpload, ListMultipartUploadParts on $BUCKET/* only"
+echo "• IAM policy: PutObject, GetObject, AbortMultipartUpload, ListMultipartUploadParts on $BUCKET/* only; DeleteObject on edited-previews and historical/ keys"
 
 if [ "$(aws iam list-access-keys --user-name "$IAM_USER" --query 'length(AccessKeyMetadata)')" = "0" ]; then
   umask 077

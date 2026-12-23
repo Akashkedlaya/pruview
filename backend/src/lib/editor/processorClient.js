@@ -43,6 +43,8 @@ async function call(path, payload, timeoutSeconds, signal) {
 
 const processPhoto = p => call('/v1/jobs/photo-preview', p)
 const validateReference = p => call('/v1/jobs/reference-validate', p)
+// Phase 8.1: the same integrity check for imported historical photos, with its own timeout.
+const validateHistorical = p => call('/v1/jobs/reference-validate', p, load().importValidateTimeoutSeconds)
 const editPhoto = p => call('/v1/jobs/photo-edit', p)
 const renderFull = p => call('/v1/jobs/photo-render', p, load().fullRenderTimeoutSeconds)
 // Phase 6: inline workspace preview (nothing written to S3). Aborting
@@ -63,4 +65,4 @@ async function readiness() {
   }
 }
 
-module.exports = { processPhoto, validateReference, editPhoto, renderFull, interactivePreview, autoAnalyse, autoPropose, readiness, ProcessorError, sign }
+module.exports = { processPhoto, validateReference, validateHistorical, editPhoto, renderFull, interactivePreview, autoAnalyse, autoPropose, readiness, ProcessorError, sign }

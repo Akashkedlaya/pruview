@@ -24,6 +24,7 @@ app.use('/api/images',  require('./routes/faceIndex'))
 app.use('/api/crm',     require('./routes/crm'))
 app.use('/api/users',   require('./routes/users'))
 app.use('/api/notifications', require('./routes/notifications'))
+app.use('/api/editor/historical', require('./routes/editorHistorical'))   // Phase 8.1 (feature-flagged)
 app.use('/api/editor',  require('./routes/editor'))
 
 module.exports = app
