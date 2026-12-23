@@ -239,7 +239,7 @@ export default function EditorProjectPage({ params }: { params: Promise<{ projec
         <section className="mb-6 rounded-xl border border-[var(--pv-border)] bg-[var(--pv-card)] p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm font-semibold text-[var(--pv-text)]">Editing workspace</p>
-            <p className="text-xs text-[var(--pv-muted)]">Adjust photos with live engine previews, compare before/after, review and approve.</p>
+            <p className="text-xs text-[var(--pv-muted)]">Adjust photos with live engine previews, compare before/after, review, approve and export full-resolution JPEGs.</p>
           </div>
           <Link href={`/admin/editor/projects/${project.id}/edit`} className="px-4 py-2 text-sm font-semibold rounded-lg bg-[var(--pv-accent)] text-[var(--pv-accent-on)]">Open workspace</Link>
         </section>
@@ -252,10 +252,13 @@ export default function EditorProjectPage({ params }: { params: Promise<{ projec
         <RenderSummaryLine projectId={project.id} />
       )}
 
+      {/* Review, approval and full-resolution export live in the editing
+          workspace; this placeholder only shows while it is switched off. */}
+      {!config?.workspaceEnabled && (
       <section className="bg-[var(--pv-card)] border border-[var(--pv-border)] rounded-2xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-[var(--pv-text)]">Review &amp; export</h2>
-          <p className="text-xs text-[var(--pv-muted)] mt-1">Available once AI editing is switched on in a later phase.</p>
+          <p className="text-xs text-[var(--pv-muted)] mt-1">Not switched on yet on this server. Once the editing workspace is on, review, approval and export happen there.</p>
         </div>
         <div className="flex items-center gap-2">
           <ComingSoonBadge />
@@ -263,6 +266,7 @@ export default function EditorProjectPage({ params }: { params: Promise<{ projec
           <button type="button" disabled className="px-4 py-2 bg-[var(--pv-accent)] text-[var(--pv-accent-on)] text-sm font-semibold rounded-xl disabled:opacity-50 disabled:cursor-not-allowed">Export</button>
         </div>
       </section>
+      )}
     </div>
   )
 }
